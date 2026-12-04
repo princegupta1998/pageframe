@@ -6,6 +6,7 @@ import "server-only";
  * Every hostname, for the page and every file it loads, is checked.
  */
 import dns from "node:dns/promises";
+import { loginFor, bareHost, type Login, type SiteLogin } from "./auth";
 import net from "node:net";
 
 function privateV4(ip: string) {
@@ -63,11 +64,18 @@ export async function assertSafeUrl(url: string) {
   if (result === "unresolved") throw new Error("this domain could not be found. Check the spelling");
 }
 
-/** fetch() that re-checks every redirect, so a redirect can't lead into a private network. */
+/**
+ * fetch() that re-checks every redirect, so a redirect can't lead into a private network.
+ * If a staging login is active for this request, it's added only for that site's host,
+ * so a redirect to another domain never carries the password along.
+ */
 export async function safeFetch(url: string, init: RequestInit = {}, maxHops = 5) {
   for (let i = 0; i <= maxHops; i++) {
     await assertSafeUrl(url);
-    const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(15_000) });
+    const headers = new Headers(init.headers);
+    const auth = loginFor(url);
+    if (auth) headers.set("Authorization", auth); else headers.delete("Authorization");
+    const res = await fetch(url, { ...init, headers, redirect: "manual", signal: AbortSignal.timeout(15_000) });
     const loc = res.headers.get("location");
     if (res.status >= 300 && res.status < 400 && loc) {
       await res.body?.cancel();
@@ -77,4 +85,25 @@ export async function safeFetch(url: string, init: RequestInit = {}, maxHops = 5
     return { res, finalUrl: url };
   }
   throw new Error("Too many redirects");
+}
+
+/**
+ * Asks the site, without any login, whether it wants one. Only a site that answers
+ * "401 + Basic challenge" gets the user's login: that's what keeps the password from
+ * going to every site in a run.
+ *  - null: no password needed (the login is ignored)
+ *  - SiteLogin: use this login for this host
+ */
+export async function siteLoginFor(url: string, login: Login | null): Promise<SiteLogin | null> {
+  try {
+    const { res, finalUrl } = await safeFetch(url, { headers: { "User-Agent": "Mozilla/5.0 PageFrame" } });
+    await res.body?.cancel();
+    const challenge = res.headers.get("www-authenticate") ?? "";
+    if (res.status !== 401 || !/basic/i.test(challenge)) return null;
+    if (!login) throw new Error("AUTH_REQUIRED");
+    return { ...login, host: bareHost(new URL(finalUrl).hostname) };
+  } catch (e) {
+    if ((e as Error).message === "AUTH_REQUIRED") throw e;
+    return null; // network problems surface later, during the capture itself
+  }
 }

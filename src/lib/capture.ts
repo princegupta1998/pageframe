@@ -3,6 +3,7 @@ import type { Browser, HTTPRequest, Page } from "puppeteer-core";
 import type { Device } from "./devices";
 import type { CaptureOptions } from "./options";
 import { hostIsSafe } from "./guard";
+import { authHeader, type SiteLogin } from "./auth";
 import { singleProcess } from "./browser";
 import sharp from "sharp";
 
@@ -192,20 +193,21 @@ async function captureSlices(page: Page, width: number, height: number, viewport
   const slices: Slice[] = [];
   for (let y = 0; y < height; y += viewportHeight) {
     const h = Math.min(viewportHeight, height - y);
-    await page.evaluate((y) => {
-      scrollTo(0, y);
-      // Headers that only become fixed after scrolling (sticky headers) are caught here
-      if (y > 0) {
+    await page.evaluate((y) => scrollTo(0, y), y);
+    await sleep(150); // let scroll handlers (sticky headers) and lazy loaders react
+    await decodeImagesBetween(page, y, y + h);
+    // Now that the site has reacted to the scroll, hide anything pinned to the screen
+    // (a sticky header that turned "fixed" on scroll would otherwise repeat on every screen)
+    if (y > 0) {
+      await page.evaluate(() => {
         document.documentElement.classList.add("pf-later-slice");
         document.querySelectorAll("body *").forEach((el) => {
           const pos = getComputedStyle(el).position;
           if (pos === "fixed") el.setAttribute("data-pf-fixed", "");
           else if (pos === "sticky") el.setAttribute("data-pf-sticky", "");
         });
-      }
-    }, y);
-    await sleep(120); // let scroll handlers and lazy loaders react
-    await decodeImagesBetween(page, y, y + h);
+      }).catch(() => {});
+    }
     const piece = await page.screenshot({
       type: "jpeg", quality: 92, clip: { x: 0, y, width, height: h }, optimizeForSpeed: true,
     });
@@ -241,8 +243,13 @@ export interface ShotResult {
 
 export async function captureShot(
   browser: Browser,
-  { url, device, opts, heightLimit }: { url: string; device: Device; opts: CaptureOptions; heightLimit?: number },
+  { url, device, opts, heightLimit, login }: {
+    url: string; device: Device; opts: CaptureOptions; heightLimit?: number;
+    /** Staging login, only for the host that asked for it (see auth.ts) */
+    login?: SiteLogin | null;
+  },
 ): Promise<ShotResult> {
+  const loginHeader = login ? authHeader(login) : null;
   // Normally a fresh, isolated context per screenshot. In single-process mode
   // (serverless) contexts aren't possible, so use a tab and clear everything first.
   const context = singleProcess ? null : await browser.createBrowserContext();
@@ -286,17 +293,20 @@ export async function captureShot(
       // stored copy. The page itself still sees its normal URL.
       const sameSite = bareHost(u.hostname) === siteHost || u.hostname.endsWith("." + siteHost);
       const type = req.resourceType();
-      if (opts.noCache && sameSite && (type === "document" || type === "stylesheet" || type === "script")) {
-        u.searchParams.set("pf_nocache", bustValue);
-        const isMainPage = req.isNavigationRequest() && req.frame() === page.mainFrame();
-        return req.continue({
-          url: u.toString(),
-          // Extra no-cache headers only on the page itself: adding them to other files
-          // could trigger cross-origin checks that block fonts and scripts
-          headers: isMainPage ? { ...req.headers(), "cache-control": "no-cache", pragma: "no-cache" } : undefined,
-        });
-      }
-      return req.continue();
+      const isMainPage = req.isNavigationRequest() && req.frame() === page.mainFrame();
+      // Staging login: every file from the protected host needs it (HTML, CSS, JS, images),
+      // and only that exact host gets it
+      const withLogin = loginHeader && login && bareHost(u.hostname) === login.host;
+      const bustThis = opts.noCache && sameSite && (type === "document" || type === "stylesheet" || type === "script");
+      if (!bustThis && !withLogin) return req.continue();
+
+      if (bustThis) u.searchParams.set("pf_nocache", bustValue);
+      let headers: Record<string, string> | undefined;
+      // Extra no-cache headers only on the page itself: adding them to other files
+      // could trigger cross-origin checks that block fonts and scripts
+      if (bustThis && isMainPage) headers = { ...req.headers(), "cache-control": "no-cache", pragma: "no-cache" };
+      if (withLogin) headers = { ...(headers ?? req.headers()), authorization: loginHeader };
+      return req.continue({ url: u.toString(), headers });
     };
     page.on("request", (req) => { handle(req).catch(() => {}); });
 
@@ -308,6 +318,8 @@ export async function captureShot(
       throw new Error(`NOT_A_PAGE:${contentType.split(";")[0]}`);
     }
     const httpStatus = response?.status() ?? 0;
+    // Password-protected site: say so plainly instead of capturing the "401" page
+    if (httpStatus === 401) throw new Error(login ? "AUTH_REJECTED" : "AUTH_REQUIRED");
     await page.waitForNetworkIdle({ idleTime: 600, timeout: 10_000 }).catch(() => {});
 
     // 2. Behave like a visitor so delayed JavaScript (carousels, sliders...) runs
@@ -402,6 +414,8 @@ export function failureKind(err: unknown): FailureKind {
 
 export function friendlyError(err: unknown): string {
   const m = String((err as Error)?.message ?? err).split("\n")[0];
+  if (m.startsWith("AUTH_REQUIRED")) return "This site is password-protected. Turn on \"Password-protected site\" and enter its login.";
+  if (m.startsWith("AUTH_REJECTED")) return "The site rejected the login. Check the username and password.";
   if (m.startsWith("NOT_A_PAGE:")) {
     const type = m.slice(11);
     const kind = /pdf/.test(type) ? "a PDF file" : /image/.test(type) ? "an image file" : `a file (${type})`;

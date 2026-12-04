@@ -1,7 +1,8 @@
 import { getDevice } from "@/lib/devices";
 import { sanitizeOptions } from "@/lib/options";
 import { normalizeUrl } from "@/lib/url";
-import { assertSafeUrl } from "@/lib/guard";
+import { assertSafeUrl, siteLoginFor } from "@/lib/guard";
+import { sanitizeLogin, type SiteLogin } from "@/lib/auth";
 import { getBrowser, resetBrowser, withSlot } from "@/lib/browser";
 import { captureShot, friendlyError, failureKind } from "@/lib/capture";
 import { allow, clientIp } from "@/lib/rate-limit";
@@ -14,7 +15,7 @@ const LIMIT = Number(process.env.SHOTS_PER_IP_PER_10_MIN) || 120;
 const fail = (status: number, error: string) => Response.json({ error }, { status });
 
 export async function POST(req: Request) {
-  let body: { url?: unknown; device?: unknown; options?: unknown };
+  let body: { url?: unknown; device?: unknown; options?: unknown; login?: unknown };
   try { body = await req.json(); } catch { return fail(400, "Invalid request."); }
 
   const url = normalizeUrl(body.url);
@@ -29,8 +30,13 @@ export async function POST(req: Request) {
   try { await assertSafeUrl(url); }
   catch (e) { return fail(400, `${new URL(url).hostname}: ${(e as Error).message}.`); }
 
+  // Only attach the login if this site actually asks for one
+  let login: SiteLogin | null;
+  try { login = await siteLoginFor(url, sanitizeLogin(body.login)); }
+  catch (e) { return fail(401, friendlyError(e)); }
+
   const take = (heightLimit?: number) =>
-    withSlot(async () => captureShot(await getBrowser(), { url, device, opts, heightLimit }));
+    withSlot(async () => captureShot(await getBrowser(), { url, device, opts, heightLimit, login }));
   // Shorter fallback capture when the full page can't be done
   const FALLBACK_HEIGHT = 6000;
 
@@ -77,6 +83,6 @@ export async function POST(req: Request) {
     });
   } catch (e) {
     console.error("shot failed", url, device.id, e);
-    return fail(502, friendlyError(e));
+    return fail(/AUTH_/.test(String((e as Error)?.message)) ? 401 : 502, friendlyError(e));
   }
 }

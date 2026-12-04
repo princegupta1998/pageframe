@@ -22,6 +22,8 @@ export interface Shot {
   reduced?: boolean;
   broken?: string[];
   httpStatus?: number;
+  /** A retake of a good screenshot failed: the old image is kept, this says why */
+  retakeError?: string;
 }
 export interface Run {
   startedAt: number;
@@ -52,7 +54,7 @@ const btnBase = "inline-flex items-center gap-2 rounded-lg border px-4 py-2 text
 const btn = `${btnBase} border-line bg-surface text-ink hover:border-muted`;
 const btnPrimary = `${btnBase} border-accent bg-accent text-on-accent hover:brightness-110`;
 
-export default function Results({ run, onStop }: { run: Run; onStop: () => void }) {
+export default function Results({ run, onStop, onRetry }: { run: Run; onStop: () => void; onRetry: (ids: string[]) => void }) {
   const [filter, setFilter] = useState("all");
   const [open, setOpen] = useState<string | null>(null);
   const [zipping, setZipping] = useState(false);
@@ -61,6 +63,7 @@ export default function Results({ run, onStop }: { run: Run; onStop: () => void 
   const done = run.shots.filter((s) => s.status === "done").length;
   const failed = run.shots.filter((s) => s.status === "failed").length;
   const missing = run.shots.filter((s) => s.status === "missing").length;
+  const retryable = run.shots.filter((s) => s.status === "failed" && s.url).map((s) => s.id);
   const active = run.phase === "discovering" || run.phase === "capturing";
   const shownDevices = filter === "all" ? run.devices : run.devices.filter((d) => d === filter);
 
@@ -119,6 +122,9 @@ export default function Results({ run, onStop }: { run: Run; onStop: () => void 
           </div>
           <div className="flex flex-wrap gap-2">
             {active && <button className={btn} onClick={onStop}>Stop</button>}
+            {!active && retryable.length > 0 && (
+              <button className={btn} onClick={() => onRetry(retryable)}>↻ Retry failed ({retryable.length})</button>
+            )}
             <button className={btnPrimary} disabled={!done || zipping} onClick={downloadZip}>
               {zipping ? "Preparing…" : `Download ZIP${done ? ` (${done})` : ""}`}
             </button>
@@ -170,6 +176,9 @@ export default function Results({ run, onStop }: { run: Run; onStop: () => void 
                   const caption = (
                     <span className="mt-1.5 block text-[0.8rem] text-muted">
                       {d.name}
+                      {s.retakeError && (
+                        <span className="block font-semibold text-bad" title={s.retakeError}>Retake failed, kept the old image</span>
+                      )}
                       {!!s.httpStatus && s.httpStatus >= 400 && (
                         <span className="block font-semibold text-bad">⚠ Page returned {s.httpStatus}{blockedHint(s.httpStatus)}</span>
                       )}
@@ -211,6 +220,12 @@ export default function Results({ run, onStop }: { run: Run; onStop: () => void 
                       <span style={style} className={`grid place-items-center rounded-md border p-2 text-center text-[0.78rem] ${s.status === "failed" ? "border-transparent bg-bad-soft text-bad" : s.status === "missing" ? "border-dashed border-line text-muted" : "border-line bg-sunken text-muted"}`}>
                         <span className={s.status === "failed" || s.status === "missing" ? "" : "pf-pulse"}>
                           {s.status === "failed" || s.status === "missing" ? s.error : s.status === "running" ? "Capturing…" : "Waiting"}
+                          {s.status === "failed" && s.url && !active && (
+                            <button onClick={() => onRetry([s.id])}
+                              className="mt-2 block w-full rounded-md border border-bad/40 bg-surface px-2 py-1 font-semibold text-bad hover:border-bad">
+                              ↻ Retry
+                            </button>
+                          )}
                         </span>
                       </span>
                       {caption}
@@ -223,12 +238,17 @@ export default function Results({ run, onStop }: { run: Run; onStop: () => void 
         </div>
       ))}
 
-      {open && <Lightbox shots={viewable} startId={open} onClose={() => setOpen(null)} />}
+      {open && (
+        <Lightbox shots={viewable} startId={open} onClose={() => setOpen(null)}
+          onRetake={active ? undefined : (id) => { setOpen(null); onRetry([id]); }} />
+      )}
     </section>
   );
 }
 
-function Lightbox({ shots, startId, onClose }: { shots: Shot[]; startId: string; onClose: () => void }) {
+function Lightbox({ shots, startId, onClose, onRetake }: {
+  shots: Shot[]; startId: string; onClose: () => void; onRetake?: (id: string) => void;
+}) {
   const [i, setI] = useState(() => Math.max(0, shots.findIndex((s) => s.id === startId)));
   const s = shots[i];
 
@@ -255,6 +275,7 @@ function Lightbox({ shots, startId, onClose }: { shots: Shot[]; startId: string;
         <button className={lbBtn} disabled={i === 0} onClick={() => setI(i - 1)} aria-label="Previous">‹</button>
         <button className={lbBtn} disabled={i === shots.length - 1} onClick={() => setI(i + 1)} aria-label="Next">›</button>
         <a className={lbBtn} href={s.url} target="_blank" rel="noopener noreferrer">Open page</a>
+        {onRetake && <button className={lbBtn} onClick={() => onRetake(s.id)} title="Take this screenshot again">↻ Retake</button>}
         <button className={lbBtn} onClick={() => s.blob && download(s.blob, `${s.site}-${s.device.replace(":", "-")}-${fileName(s)}`)}>Download</button>
         <button className={lbBtn} onClick={onClose}>Close</button>
       </div>

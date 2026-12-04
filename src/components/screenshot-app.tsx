@@ -26,13 +26,15 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return out;
 }
 
-async function requestShot(s: Shot, options: CaptureOptions): Promise<Partial<Shot>> {
+interface Login { username: string; password: string }
+
+async function requestShot(s: Shot, options: CaptureOptions, login: Login | null): Promise<Partial<Shot>> {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetch("/api/shot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: s.url, device: s.device, options }),
+        body: JSON.stringify({ url: s.url, device: s.device, options, login }),
       });
       if (res.ok) {
         const blob = await res.blob();
@@ -88,7 +90,16 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
   const [options, setOptions] = useState<CaptureOptions>(DEFAULT_OPTIONS);
   const [error, setError] = useState("");
   const [run, setRun] = useState<Run | null>(null);
+  // Staging login. The password lives only in this tab's memory: never saved, never stored on the server
+  const [loginOn, setLoginOn] = useState(false);
+  const [loginUser, setLoginUser] = useState("");
+  const [loginPass, setLoginPass] = useState("");
+  const [showPass, setShowPass] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const stopRef = useRef(false);
+  const runRef = useRef<Run | null>(null);
+  runRef.current = run;
+  const runOpts = useRef<CaptureOptions>(DEFAULT_OPTIONS);
   const resultsRef = useRef<HTMLDivElement>(null);
   const loaded = useRef(false);
 
@@ -102,13 +113,15 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
       if (typeof p.customOn === "boolean") setCustomOn(p.customOn);
       if (p.customWidth) setCustomWidth(String(p.customWidth));
       if (p.options) setOptions({ ...DEFAULT_OPTIONS, ...p.options });
+      if (typeof p.loginOn === "boolean") setLoginOn(p.loginOn);
+      if (p.loginUser) setLoginUser(p.loginUser);
     } catch {}
     loaded.current = true;
   }, []);
   useEffect(() => {
     if (!loaded.current) return;
-    try { localStorage.setItem("pf-prefs", JSON.stringify({ urlsText, mode, devices, customOn, customWidth, options })); } catch {}
-  }, [urlsText, mode, devices, customOn, customWidth, options]);
+    try { localStorage.setItem("pf-prefs", JSON.stringify({ urlsText: urlsText.replace(/\/\/[^/\s@]+:[^/\s]*@/g, "//"), mode, devices, customOn, customWidth, options, loginOn, loginUser })); } catch {}
+  }, [urlsText, mode, devices, customOn, customWidth, options, loginOn, loginUser]);
 
   const running = run?.phase === "discovering" || run?.phase === "capturing";
   useEffect(() => {
@@ -119,18 +132,33 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
   }, [running]);
 
   // The same page (or, in WordPress mode, the same site) written several ways counts once
-  const urls = useMemo(() => {
+  // A site can also carry its own login inside the address: https://user:pass@staging.site.com
+  // It's taken out of the address here, so it never shows in results, file names or the report.
+  const { urls, inlineLogins } = useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const u of urlsText.split(/[\s,]+/).map(normalizeUrl)) {
+    const logins = new Map<string, Login>();
+    for (let u of urlsText.split(/[\s,]+/).map(normalizeUrl)) {
       if (!u) continue;
+      const parsed = new URL(u);
+      if (parsed.username || parsed.password) {
+        logins.set(hostOf(u), { username: decodeURIComponent(parsed.username), password: decodeURIComponent(parsed.password) });
+        parsed.username = ""; parsed.password = "";
+        u = parsed.toString();
+      }
       const key = mode === "wordpress" ? hostOf(u) : pageKey(u);
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(mode === "wordpress" ? new URL(u).origin + "/" : u);
     }
-    return out;
+    return { urls: out, inlineLogins: logins };
   }, [urlsText, mode]);
+
+  // Which login a URL gets. The server still only uses it if that site asks for a password.
+  // Read at request time, so fixing a wrong password and pressing Retry uses the new one.
+  const loginForRef = useRef<(url: string) => Login | null>(() => null);
+  loginForRef.current = (url: string) =>
+    inlineLogins.get(hostOf(url)) ?? (loginOn && (loginUser || loginPass) ? { username: loginUser, password: loginPass } : null);
   const customValid = /^\d{3,4}$/.test(customWidth) && !!getDevice(`custom:${customWidth}`);
   const chosen = useMemo(() => {
     const list = DEVICES.map((d) => d.id).filter((id) => devices.includes(id));
@@ -155,10 +183,12 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
     if (customOn && !customValid) return setError("Custom width must be a number from 320 to 3840.");
     if (!chosen.length) return setError("Pick at least one device.");
     if (estimate > MAX_SHOTS) return setError(`That's ${estimate} screenshots. The limit is ${MAX_SHOTS} per run, so pick fewer websites or devices.`);
+    if (loginOn && !loginUser && !loginPass) return setError("Enter the site's username and password, or turn off \"Password-protected site\".");
 
     run?.shots.forEach((s) => s.src && URL.revokeObjectURL(s.src));
     stopRef.current = false;
     const opts = { ...options };
+    runOpts.current = opts;
     const startedAt = Date.now();
     const notes: Record<string, string> = {};
     setRun({ startedAt, mode, devices: chosen, phase: mode === "wordpress" ? "discovering" : "capturing", shots: [], notes });
@@ -171,7 +201,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
         shots.push({
           id: uid(), site, label, ord, url: url ?? "", device,
           // A page the site doesn't have isn't a failed screenshot
-          status: url ? "queued" : note ? "failed" : "missing",
+          status: note ? "failed" : url ? "queued" : "missing",
           error: url ? undefined : note ?? "Not on this site",
         });
       }
@@ -181,13 +211,14 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
       const found = await mapLimit(urls, 3, async (u) => {
         try {
           const res = await fetch("/api/discover", {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: u }),
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: u, login: loginForRef.current(u) }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data?.error || "Could not read this site.");
           return data as { site: string; wordpress: boolean; pages: { label: string; ord: number; url: string | null }[] };
         } catch (e) {
-          return { site: hostOf(u), pages: [{ label: "home", ord: 0, url: null }], error: (e as Error).message };
+          // Keep the home address so the failed tile can be retried (e.g. after entering a login)
+          return { site: hostOf(u), pages: [{ label: "home", ord: 0, url: u }], error: (e as Error).message };
         }
       });
       for (const f of found) {
@@ -218,7 +249,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
       while (i < queue.length && !stopRef.current) {
         const s = queue[i++];
         patchShot(s.id, { status: "running" });
-        patchShot(s.id, await requestShot(s, opts));
+        patchShot(s.id, await requestShot(s, opts, loginForRef.current(s.url)));
       }
     }));
 
@@ -230,6 +261,36 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
     } else {
       setRun((r) => r && { ...r, phase: "done" });
     }
+  }
+
+  /**
+   * Retakes only the given screenshots, with the same options as the run.
+   * A screenshot that was already fine keeps its old image if the retake fails.
+   */
+  async function retry(ids: string[]) {
+    const current = runRef.current;
+    if (!current || retrying) return;
+    const targets = current.shots.filter((s) => ids.includes(s.id) && s.url && s.status !== "running" && s.status !== "missing");
+    if (!targets.length) return;
+    setRetrying(true);
+    stopRef.current = false;
+    setRun((r) => r && { ...r, phase: "capturing" });
+    let i = 0;
+    await Promise.all(Array.from({ length: PARALLEL }, async () => {
+      while (i < targets.length && !stopRef.current) {
+        const prior = targets[i++];
+        patchShot(prior.id, { status: "running", retakeError: undefined });
+        const result = await requestShot(prior, runOpts.current, loginForRef.current(prior.url));
+        if (result.status === "failed" && prior.status === "done") {
+          patchShot(prior.id, { ...prior, retakeError: result.error });
+        } else {
+          if (prior.src) URL.revokeObjectURL(prior.src);
+          patchShot(prior.id, { ...result, error: result.error, retakeError: undefined });
+        }
+      }
+    }));
+    setRun((r) => r && { ...r, phase: stopRef.current ? "stopped" : "done" });
+    setRetrying(false);
   }
 
   return (
@@ -288,6 +349,36 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
               ))}
             </div>
           </fieldset>
+
+          <div className="mb-7 rounded-lg border border-line bg-sunken px-3.5 py-3">
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input type="checkbox" checked={loginOn} onChange={(e) => setLoginOn(e.target.checked)} className="mt-1 accent-accent" />
+              <span>
+                <b className="block font-semibold">Password-protected site</b>
+                <small className="text-[0.84rem] text-muted">For staging sites that show a login box before they open.</small>
+              </span>
+            </label>
+            {loginOn && (
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <label className="grid gap-1 text-[0.9rem] font-medium">Username
+                  <input value={loginUser} onChange={(e) => setLoginUser(e.target.value)} autoComplete="off" spellCheck={false}
+                    className="rounded-lg border border-line bg-surface px-3 py-2 font-normal outline-none focus:border-accent focus:ring-[3px] focus:ring-accent-soft" />
+                </label>
+                <label className="grid gap-1 text-[0.9rem] font-medium">Password
+                  <span className="flex gap-2">
+                    <input type={showPass ? "text" : "password"} value={loginPass} onChange={(e) => setLoginPass(e.target.value)} autoComplete="off"
+                      className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 font-normal outline-none focus:border-accent focus:ring-[3px] focus:ring-accent-soft" />
+                    <button type="button" onClick={() => setShowPass((v) => !v)}
+                      className="rounded-lg border border-line bg-surface px-3 text-sm font-semibold text-muted hover:text-ink">{showPass ? "Hide" : "Show"}</button>
+                  </span>
+                </label>
+                <p className="text-[0.84rem] text-muted sm:col-span-2">
+                  Only sent to sites that ask for a password, never to other sites in the list. Not saved anywhere.
+                  Different logins per site? Write them in the address: <code className="font-mono">https://user:pass@staging.site.com</code>
+                </p>
+              </div>
+            )}
+          </div>
 
           <fieldset className="mb-7">
             <legend className="mb-2.5 font-semibold">Devices</legend>
@@ -356,7 +447,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
           </details>
 
           <div className="flex flex-wrap items-center gap-4">
-            <button type="submit" disabled={running}
+            <button type="submit" disabled={running || retrying}
               className="rounded-lg bg-accent px-6 py-3 font-semibold text-on-accent hover:brightness-110 disabled:opacity-50">
               {running ? "Capturing…" : "Take screenshots"}
             </button>
@@ -370,7 +461,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
         </form>
 
         <div ref={resultsRef} className="scroll-mt-6">
-          {run && <Results key={run.startedAt} run={run} onStop={() => { stopRef.current = true; }} />}
+          {run && <Results key={run.startedAt} run={run} onStop={() => { stopRef.current = true; }} onRetry={retry} />}
         </div>
       </main>
 

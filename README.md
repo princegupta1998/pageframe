@@ -60,6 +60,21 @@ Real visitors see a page after it has fully woken up. A headless browser doesn't
 - **Fonts:** Vercel's Chromium has only one font. `/fonts` adds Arial/Times/Courier look-alikes with
   the same widths, emoji and Hindi, so text wraps the way real visitors see it.
 
+## Password-protected (staging) sites
+
+Tick **Password-protected site** and enter the login (HTTP Basic Auth: the browser's own login box).
+For different logins per site, put them in the address: `https://user:pass@staging.site.com`.
+
+- The login is only sent to a site that answers "401 password required", never to other sites in
+  the run or to third-party files on the page.
+- It's never saved: not in the browser, not on the server. The username is remembered, the password isn't.
+
+## Retrying
+
+A failed screenshot has its own **Retry** button, and **Retry failed (N)** retries all of them
+(including ones left over after **Stop**). **Retake** in the viewer re-captures one screenshot;
+if the retake fails, the old image is kept.
+
 ## Skipping caches
 
 With "Skip all caches" on (default), the site's own HTML, CSS and JS are requested with a unique
