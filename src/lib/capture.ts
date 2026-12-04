@@ -69,7 +69,7 @@ async function actLikeAVisitor(page: Page, device: Device) {
   // Park the mouse at the bottom-left edge so no menu stays open from hovering
   await page.mouse.move(0, device.height - 1).catch(() => {});
   await page.evaluate(() => scrollTo(0, 0)).catch(() => {});
-  await page.waitForNetworkIdle({ idleTime: 700, timeout: 10_000 }).catch(() => {});
+  await page.waitForNetworkIdle({ idleTime: 400, timeout: 10_000 }).catch(() => {});
 }
 
 /**
@@ -151,18 +151,57 @@ async function waitForVisuals(page: Page) {
   if (stillLoading > 0) await pass(5_000);
 }
 
-/** Decodes only the images inside one slice, so they're drawn instead of blank. */
+/**
+ * Stops auto-playing carousels (Swiper, used by Elementor, and Slick) and puts them on
+ * their first slide, so every screenshot of a page is the same and no slide is caught
+ * halfway through a change. Runs after the page has been woken up, so they're set up.
+ */
+async function freezeCarousels(page: Page) {
+  await page.evaluate(() => {
+    type SwiperLike = { autoplay?: { stop?: () => void }; params?: { loop?: boolean }; slideToLoop?: (i: number, speed: number) => void; slideTo?: (i: number, speed: number) => void };
+    document.querySelectorAll<HTMLElement & { swiper?: SwiperLike }>(".swiper, .swiper-container").forEach((el) => {
+      const sw = el.swiper;
+      if (!sw) return;
+      try {
+        sw.autoplay?.stop?.();
+        if (sw.params?.loop && sw.slideToLoop) sw.slideToLoop(0, 0); else sw.slideTo?.(0, 0);
+      } catch {}
+    });
+    const $ = (window as unknown as { jQuery?: (s: string) => { slick?: (cmd: string, ...a: unknown[]) => void; length: number } }).jQuery;
+    if ($) { try { const sl = $(".slick-initialized"); if (sl.length) { sl.slick?.("slickPause"); sl.slick?.("slickGoTo", 0, true); } } catch {} }
+  }).catch(() => {});
+}
+
+/**
+ * Gets one screen ready to be photographed: decodes the <img> images and the CSS
+ * background images in it (Elementor uses backgrounds a lot), then waits two frames
+ * so Chrome has actually painted them. A fixed pause isn't enough: a background that
+ * just came into view can still be unpainted and show up blank.
+ */
 async function decodeImagesBetween(page: Page, top: number, bottom: number) {
   await page.evaluate(async (top, bottom) => {
-    const inSlice = Array.from(document.images).filter((img) => {
-      const r = img.getBoundingClientRect();
+    const visible = (el: Element) => {
+      const r = el.getBoundingClientRect();
       const y = r.top + scrollY;
       return r.width > 0 && r.height > 0 && y < bottom && y + r.height > top;
+    };
+    const jobs: Promise<unknown>[] = Array.from(document.images).filter(visible).map((i) => i.decode().catch(() => {}));
+    const seen = new Set<string>();
+    document.querySelectorAll<HTMLElement>("body *").forEach((el) => {
+      const bg = getComputedStyle(el).backgroundImage;
+      if (!bg || bg === "none" || !bg.includes("url(") || !visible(el)) return;
+      for (const m of bg.matchAll(/url\(["']?(.*?)["']?\)/g)) {
+        const src = m[1];
+        if (src.startsWith("data:") || seen.has(src)) continue;
+        seen.add(src);
+        const im = new Image();
+        im.src = src; // already downloaded, so this is served from memory
+        jobs.push(im.decode().catch(() => {}));
+      }
     });
-    await Promise.race([
-      Promise.all(inSlice.map((i) => i.decode().catch(() => {}))),
-      new Promise((r) => setTimeout(r, 4000)),
-    ]);
+    await Promise.race([Promise.all(jobs), new Promise((r) => setTimeout(r, 4000))]);
+    // Two frames: the first applies any change, the second guarantees it's painted
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   }, top, bottom).catch(() => {});
 }
 
@@ -194,7 +233,8 @@ async function captureSlices(page: Page, width: number, height: number, viewport
   for (let y = 0; y < height; y += viewportHeight) {
     const h = Math.min(viewportHeight, height - y);
     await page.evaluate((y) => scrollTo(0, y), y);
-    await sleep(150); // let scroll handlers (sticky headers) and lazy loaders react
+    // Let scroll handlers (sticky headers) react; lazy images were already triggered by the scroll pass
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)))).catch(() => {});
     await decodeImagesBetween(page, y, y + h);
     // Now that the site has reacted to the scroll, hide anything pinned to the screen
     // (a sticky header that turned "fixed" on scroll would otherwise repeat on every screen)
@@ -210,6 +250,9 @@ async function captureSlices(page: Page, width: number, height: number, viewport
     }
     const piece = await page.screenshot({
       type: "jpeg", quality: 92, clip: { x: 0, y, width, height: h }, optimizeForSpeed: true,
+      // The slice is exactly the visible screen. Without this, Puppeteer resizes the page
+      // for every photo, which makes Chrome lay out the whole page again (~200ms each)
+      captureBeyondViewport: false,
     });
     slices.push({ input: Buffer.from(piece), top: Math.round(y * dpr), left: 0 });
   }
@@ -226,7 +269,7 @@ async function captureSlices(page: Page, width: number, height: number, viewport
 function joinSlices(slices: Slice[], width: number, height: number, dpr: number, quality: number) {
   return sharp({ create: { width: Math.round(width * dpr), height: Math.round(height * dpr), channels: 3, background: "#ffffff" } })
     .composite(slices)
-    .jpeg({ quality, mozjpeg: true })
+    .jpeg({ quality })
     .toBuffer();
 }
 
@@ -250,6 +293,9 @@ export async function captureShot(
   },
 ): Promise<ShotResult> {
   const loginHeader = login ? authHeader(login) : null;
+  // PF_TIMING=1 logs how long each phase took (Vercel → Logs), to find what's slow
+  const t0 = Date.now(); let tPrev = t0; const timing: string[] = [];
+  const mark = (label: string) => { const n = Date.now(); timing.push(`${label} ${n - tPrev}ms`); tPrev = n; };
   // Normally a fresh, isolated context per screenshot. In single-process mode
   // (serverless) contexts aren't possible, so use a tab and clear everything first.
   const context = singleProcess ? null : await browser.createBrowserContext();
@@ -312,6 +358,7 @@ export async function captureShot(
 
     // 1. Load the page
     const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 40_000 });
+    mark("load");
     // A PDF, image or download link isn't a web page: say so instead of capturing a blank viewer
     const contentType = response?.headers()["content-type"] ?? "";
     if (contentType && !/html|xml/i.test(contentType)) {
@@ -320,31 +367,47 @@ export async function captureShot(
     const httpStatus = response?.status() ?? 0;
     // Password-protected site: say so plainly instead of capturing the "401" page
     if (httpStatus === 401) throw new Error(login ? "AUTH_REJECTED" : "AUTH_REQUIRED");
-    await page.waitForNetworkIdle({ idleTime: 600, timeout: 10_000 }).catch(() => {});
+    // "Quiet for 300ms" instead of 600ms: still waits as long as the page keeps loading things
+    await page.waitForNetworkIdle({ idleTime: 300, timeout: 10_000 }).catch(() => {});
+    mark("idle");
 
     // 2. Behave like a visitor so delayed JavaScript (carousels, sliders...) runs
     await actLikeAVisitor(page, device);
+    mark("visitor");
 
     // 3. Settle animations, reveal lazy content
     await page.addStyleTag({ content: buildCss(opts) }).catch(() => {});
     await revealLazyContent(page);
 
-    // 4. Scroll through the page slowly so scroll-triggered content appears
-    await page.evaluate(async () => {
-      const step = Math.max(300, innerHeight * 0.85);
-      for (let y = 0, n = 0; y < document.documentElement.scrollHeight && n < 100; y += step, n++) {
-        scrollTo(0, y);
-        await new Promise((r) => setTimeout(r, 140));
-      }
-      scrollTo(0, 0);
-    }).catch(() => {});
+    // 4. Scroll through the page so scroll-triggered content appears. Only as far as
+    //    the screenshot will go (very long pages are cut at the height limit), and not
+    //    at all when only the first screen is wanted.
+    const scrollLimit = opts.fullPage ? (opts.retina ? MAX_HEIGHT / 2 : MAX_HEIGHT) : 0;
+    if (scrollLimit > 0) {
+      await page.evaluate(async (limit) => {
+        // One screen per step with a short pause: lazy loaders start loading images
+        // shortly before they come into view, so this is enough to trigger them all
+        const step = Math.max(300, innerHeight);
+        const end = Math.min(document.documentElement.scrollHeight, limit);
+        for (let y = 0, n = 0; y < end && n < 100; y += step, n++) {
+          scrollTo(0, y);
+          await new Promise((r) => setTimeout(r, 70));
+        }
+        scrollTo(0, 0);
+      }, scrollLimit).catch(() => {});
+    }
+    mark("scroll");
 
     // 5. Anything added by JavaScript during the scroll gets revealed too, then wait for it all
     await revealLazyContent(page);
-    await page.waitForNetworkIdle({ idleTime: 500, timeout: 6_000 }).catch(() => {});
+    await page.waitForNetworkIdle({ idleTime: 300, timeout: 6_000 }).catch(() => {});
+    mark("idle2");
     await waitForVisuals(page);
+    mark("visuals");
+    await freezeCarousels(page);
     await page.evaluate(() => scrollTo(0, 0)).catch(() => {});
-    await sleep(500 + opts.delay);
+    await sleep(150 + opts.delay);
+    mark("settle");
 
     // Set PF_DEBUG=1 (locally or in Vercel's environment variables) to log images
     // that still aren't ready at the moment of capture
@@ -374,6 +437,7 @@ export async function captureShot(
 
     const dpr = opts.retina ? 2 : 1;
     const slices = await captureSlices(page, clip.width, clip.height, device.height, dpr);
+    mark("slices");
     // Very long pages can exceed the 4.5 MB response limit: re-encode at lower quality
     // until it fits (only the joining step repeats, not the capture)
     let quality = opts.quality;
@@ -382,6 +446,8 @@ export async function captureShot(
       quality = Math.max(40, quality - 15);
       buffer = await joinSlices(slices, clip.width, clip.height, dpr, quality);
     }
+    mark("join");
+    if (process.env.PF_TIMING) console.log("[pf-timing]", device.id, url, `total ${Date.now() - t0}ms |`, timing.join(", "));
     if (buffer.byteLength > MAX_BYTES) {
       throw new Error("This page is too long for one image. Turn off Retina or full page and try again.");
     }

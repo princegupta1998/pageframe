@@ -8,7 +8,9 @@ import Results, { type Run, type Shot } from "./results";
 
 const MAX_SITES = Number(process.env.NEXT_PUBLIC_MAX_SITES) || 20;
 const MAX_SHOTS = Number(process.env.NEXT_PUBLIC_MAX_SHOTS) || 150;
-const PARALLEL = 3; // screenshots requested at the same time
+// Screenshots requested at the same time. Each request runs on its own server on Vercel,
+// so more in parallel means a run finishes sooner without making each screenshot slower.
+const PARALLEL = Number(process.env.NEXT_PUBLIC_PARALLEL) || 6;
 const WP_PAGE_COUNT = 8;
 
 type Mode = "urls" | "wordpress";
@@ -28,12 +30,19 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 
 interface Login { username: string; password: string }
 
+// Team passcode (only when the server has one set). Kept in this browser so people
+// enter it once; sent with every screenshot request.
+const PASS_KEY = "pf-passcode";
+let passcode = "";
+let onPasscodeRejected: () => void = () => {};
+const apiHeaders = () => ({ "Content-Type": "application/json", ...(passcode ? { "x-pf-passcode": passcode } : {}) });
+
 async function requestShot(s: Shot, options: CaptureOptions, login: Login | null): Promise<Partial<Shot>> {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetch("/api/shot", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: apiHeaders(),
         body: JSON.stringify({ url: s.url, device: s.device, options, login }),
       });
       if (res.ok) {
@@ -52,6 +61,7 @@ async function requestShot(s: Shot, options: CaptureOptions, login: Login | null
         };
       }
       const data = await res.json().catch(() => null);
+      if (res.status === 403 && data?.code === "passcode") onPasscodeRejected();
       const message = data?.error
         || (res.status === 504 ? "The page took too long to load." : `Server error (${res.status}).`);
       // Retry once on server errors; a 4xx answer won't change on retry
@@ -90,6 +100,12 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
   const [options, setOptions] = useState<CaptureOptions>(DEFAULT_OPTIONS);
   const [error, setError] = useState("");
   const [run, setRun] = useState<Run | null>(null);
+  // "open": no passcode needed or already entered; "locked": ask for it
+  const [gate, setGate] = useState<"open" | "locked">("open");
+  const [teamOnly, setTeamOnly] = useState(false);
+  const [passInput, setPassInput] = useState("");
+  const [passError, setPassError] = useState("");
+  const [passBusy, setPassBusy] = useState(false);
   // Staging login. The password lives only in this tab's memory: never saved, never stored on the server
   const [loginOn, setLoginOn] = useState(false);
   const [loginUser, setLoginUser] = useState("");
@@ -118,6 +134,35 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
     } catch {}
     loaded.current = true;
   }, []);
+
+  useEffect(() => {
+    try { passcode = localStorage.getItem(PASS_KEY) || ""; } catch {}
+    onPasscodeRejected = () => {
+      passcode = "";
+      try { localStorage.removeItem(PASS_KEY); } catch {}
+      setGate("locked");
+    };
+    fetch("/api/health", { cache: "no-store" }).then((r) => r.json())
+      .then((h: { passcodeRequired?: boolean }) => { setTeamOnly(!!h.passcodeRequired); if (h.passcodeRequired && !passcode) setGate("locked"); })
+      .catch(() => {});
+  }, []);
+
+  async function unlock(e: React.FormEvent) {
+    e.preventDefault();
+    setPassBusy(true); setPassError("");
+    try {
+      const res = await fetch("/api/passcode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passcode: passInput }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) { setPassError(data.error || "That passcode isn't right."); return; }
+      passcode = passInput;
+      try { localStorage.setItem(PASS_KEY, passInput); } catch {}
+      setPassInput(""); setGate("open");
+    } catch {
+      setPassError("Network error. Check your connection.");
+    } finally {
+      setPassBusy(false);
+    }
+  }
   useEffect(() => {
     if (!loaded.current) return;
     try { localStorage.setItem("pf-prefs", JSON.stringify({ urlsText: urlsText.replace(/\/\/[^/\s@]+:[^/\s]*@/g, "//"), mode, devices, customOn, customWidth, options, loginOn, loginUser })); } catch {}
@@ -211,9 +256,10 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
       const found = await mapLimit(urls, 3, async (u) => {
         try {
           const res = await fetch("/api/discover", {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: u, login: loginForRef.current(u) }),
+            method: "POST", headers: apiHeaders(), body: JSON.stringify({ url: u, login: loginForRef.current(u) }),
           });
           const data = await res.json();
+          if (res.status === 403 && data?.code === "passcode") onPasscodeRejected();
           if (!res.ok) throw new Error(data?.error || "Could not read this site.");
           return data as { site: string; wordpress: boolean; pages: { label: string; ord: number; url: string | null }[] };
         } catch (e) {
@@ -299,10 +345,25 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-5 py-3.5">
           {LOGO}
           <span className="text-[17px] font-bold">{appName}</span>
-          <span className="ml-auto text-sm text-muted">Free. No sign-up. Nothing stored.</span>
+          <span className="ml-auto text-sm text-muted">{teamOnly ? "Team tool. Nothing stored." : "Free. No sign-up. Nothing stored."}</span>
         </div>
       </header>
 
+      {gate === "locked" ? (
+        <main className="mx-auto grid max-w-md place-items-center px-5 py-24">
+          <form onSubmit={unlock} className="w-full rounded-2xl border border-line bg-surface p-6">
+            <h1 className="text-xl font-bold">Team passcode</h1>
+            <p className="mt-1 text-sm text-muted">This tool is for the team. Enter the passcode once and this browser will remember it.</p>
+            <input type="password" value={passInput} onChange={(e) => setPassInput(e.target.value)} autoFocus aria-label="Team passcode"
+              className="mt-4 w-full rounded-lg border border-line bg-sunken px-3 py-2.5 outline-none focus:border-accent focus:ring-[3px] focus:ring-accent-soft" />
+            {passError && <p role="alert" className="mt-3 rounded-lg bg-bad-soft px-3 py-2 text-sm text-bad">{passError}</p>}
+            <button type="submit" disabled={passBusy || !passInput}
+              className="mt-4 w-full rounded-lg bg-accent px-4 py-2.5 font-semibold text-on-accent hover:brightness-110 disabled:opacity-50">
+              {passBusy ? "Checking…" : "Continue"}
+            </button>
+          </form>
+        </main>
+      ) : (
       <main className="mx-auto max-w-6xl px-5 pb-20 pt-10">
         <div className="mb-8 max-w-3xl">
           <h1 className="text-balance text-[2rem] font-bold leading-tight tracking-tight sm:text-[2.4rem]">
@@ -410,7 +471,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
             <summary className="cursor-pointer py-1 font-semibold">More options</summary>
             <div className="mt-4 grid gap-x-6 gap-y-3 sm:grid-cols-2">
               {([
-                ["fullPage", "Capture the whole page, top to bottom"],
+                ["fullPage", "Capture the whole page, top to bottom (turn off for a quick first-screen check)"],
                 ["noCache", "Skip all caches (get the live, fresh version)"],
                 ["blockAds", "Block ads and trackers"],
                 ["hideCookies", "Hide cookie banners and popups"],
@@ -464,6 +525,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
           {run && <Results key={run.startedAt} run={run} onStop={() => { stopRef.current = true; }} onRetry={retry} />}
         </div>
       </main>
+      )}
 
       <footer className="border-t border-line py-6 text-center text-sm text-muted">
         Screenshots are made on demand and sent straight to your browser. Nothing is saved on the server.

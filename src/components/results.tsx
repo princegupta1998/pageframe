@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { zipSync } from "fflate";
 import { getDevice } from "@/lib/devices";
+import { zipBaseName, localDate } from "@/lib/naming";
 
 export type ShotStatus = "queued" | "running" | "done" | "failed" | "missing";
 export interface Shot {
@@ -84,7 +85,8 @@ export default function Results({ run, onStop, onRetry }: { run: Run; onStop: ()
   async function downloadZip() {
     setZipping(true);
     try {
-      const folder = `screenshots-${new Date(run.startedAt).toISOString().slice(0, 10)}`;
+      // Website name + date, e.g. knowseafood.com-2026-12-04 (also the folder inside the ZIP)
+      const folder = zipBaseName(run.shots.map((s) => s.site), localDate(new Date(run.startedAt)));
       const files: Record<string, Uint8Array> = {};
       for (const s of run.shots) {
         if (s.status !== "done" || !s.blob) continue;

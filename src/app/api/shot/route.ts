@@ -6,6 +6,7 @@ import { sanitizeLogin, type SiteLogin } from "@/lib/auth";
 import { getBrowser, resetBrowser, withSlot } from "@/lib/browser";
 import { captureShot, friendlyError, failureKind } from "@/lib/capture";
 import { allow, clientIp } from "@/lib/rate-limit";
+import { checkPasscode } from "@/lib/passcode";
 
 // One screenshot per request, so each call stays well inside Vercel's time limit.
 // Up to 300 seconds (the Hobby maximum), so the fallback retries below have room to run
@@ -15,6 +16,8 @@ const LIMIT = Number(process.env.SHOTS_PER_IP_PER_10_MIN) || 120;
 const fail = (status: number, error: string) => Response.json({ error }, { status });
 
 export async function POST(req: Request) {
+  const denied = checkPasscode(req);
+  if (denied) return denied;
   let body: { url?: unknown; device?: unknown; options?: unknown; login?: unknown };
   try { body = await req.json(); } catch { return fail(400, "Invalid request."); }
 
