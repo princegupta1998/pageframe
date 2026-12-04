@@ -7,10 +7,18 @@ import { authHeader, type SiteLogin } from "./auth";
 import { singleProcess } from "./browser";
 import sharp from "sharp";
 
-const MAX_HEIGHT = Number(process.env.MAX_PAGE_HEIGHT) || 16000;
+// sharp keeps a cache of recent images and runs several threads by default. On a
+// one-CPU server with 2 GB that only raises peak memory, so both are turned down.
+sharp.cache(false);
+sharp.concurrency(1);
 
-// Vercel functions can return at most 4.5 MB, so images are kept under ~4.2 MB.
-const MAX_BYTES = 4_200_000;
+// No normal height limit: every page is captured top to bottom. This is only a safety stop
+// for "infinite scroll" pages, which keep loading more content and would never end.
+const SAFETY_HEIGHT = Number(process.env.MAX_PAGE_HEIGHT) || 100_000;
+// A JPEG can't be taller than 65,535 pixels (a limit of the format itself). Pages taller
+// than this are delivered as consecutive parts (part 1, part 2...), still the complete page.
+const PART_PIXELS = Math.min(60_000, Number(process.env.PF_PART_PIXELS) || 60_000);
+
 
 // Ad networks and trackers slow pages down and make every screenshot different.
 const AD_HOSTS = /(googlesyndication|doubleclick|googleadservices|google-analytics|googletagmanager|adservice\.google|amazon-adsystem|facebook\.net|connect\.facebook|hotjar|clarity\.ms|taboola|outbrain|mediavine|adthrive|raptive|ezoic|criteo|pubmatic|rubiconproject|openx|casalemedia|adnxs|scorecardresearch|quantserve|quantcount|moatads|sharethrough|33across|teads|yieldmo|smartadserver)/i;
@@ -265,18 +273,34 @@ async function captureSlices(page: Page, width: number, height: number, viewport
   return slices;
 }
 
-/** Joins the slices into one JPEG. sharp works on the compressed pieces, using little memory. */
-function joinSlices(slices: Slice[], width: number, height: number, dpr: number, quality: number) {
-  return sharp({ create: { width: Math.round(width * dpr), height: Math.round(height * dpr), channels: 3, background: "#ffffff" } })
-    .composite(slices)
-    .jpeg({ quality })
-    .toBuffer();
+/**
+ * Joins the screen-sized slices into JPEG images at full quality. Normally that's one
+ * image; a page taller than a JPEG can hold is split into parts at slice boundaries,
+ * so nothing is cut and the parts line up exactly when placed one under the other.
+ */
+async function joinSlices(slices: Slice[], width: number, height: number, dpr: number, quality: number, slicePx: number) {
+  const W = Math.round(width * dpr);
+  const H = Math.round(height * dpr);
+  const partPx = Math.max(slicePx, Math.floor(PART_PIXELS / slicePx) * slicePx);
+  const parts: { buffer: Uint8Array; height: number }[] = [];
+  for (let start = 0; start < H; start += partPx) {
+    const h = Math.min(partPx, H - start);
+    const inPart = slices.filter((s) => s.top >= start && s.top < start + h).map((s) => ({ ...s, top: s.top - start }));
+    const buffer = await sharp({ create: { width: W, height: h, channels: 3, background: "#ffffff" } })
+      .composite(inPart)
+      .jpeg({ quality })
+      .toBuffer();
+    parts.push({ buffer, height: Math.round(h / dpr) });
+  }
+  return parts;
 }
 
 export interface ShotResult {
-  buffer: Uint8Array;
+  /** Usually one image; very tall pages come as several parts, top to bottom */
+  parts: { buffer: Uint8Array; height: number }[];
   width: number;
   height: number;
+  /** Only true for endless (infinite-scroll) pages that hit the safety stop */
   truncated: boolean;
   /** Image addresses that failed to load on the live site (404s and similar) */
   broken: string[];
@@ -286,8 +310,8 @@ export interface ShotResult {
 
 export async function captureShot(
   browser: Browser,
-  { url, device, opts, heightLimit, login }: {
-    url: string; device: Device; opts: CaptureOptions; heightLimit?: number;
+  { url, device, opts, login }: {
+    url: string; device: Device; opts: CaptureOptions;
     /** Staging login, only for the host that asked for it (see auth.ts) */
     login?: SiteLogin | null;
   },
@@ -382,7 +406,7 @@ export async function captureShot(
     // 4. Scroll through the page so scroll-triggered content appears. Only as far as
     //    the screenshot will go (very long pages are cut at the height limit), and not
     //    at all when only the first screen is wanted.
-    const scrollLimit = opts.fullPage ? (opts.retina ? MAX_HEIGHT / 2 : MAX_HEIGHT) : 0;
+    const scrollLimit = opts.fullPage ? SAFETY_HEIGHT : 0;
     if (scrollLimit > 0) {
       await page.evaluate(async (limit) => {
         // One screen per step with a short pause: lazy loaders start loading images
@@ -430,29 +454,18 @@ export async function captureShot(
     // 6. Capture
     const pageHeight = await page.evaluate(() =>
       Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0));
-    // Retina doubles every pixel, so it gets half the height to stay within limits
-    const maxHeight = Math.min(heightLimit ?? Infinity, opts.retina ? MAX_HEIGHT / 2 : MAX_HEIGHT);
-    const height = opts.fullPage ? Math.min(pageHeight, maxHeight) : device.height;
+    const height = opts.fullPage ? Math.min(pageHeight, SAFETY_HEIGHT) : device.height;
     const clip = { x: 0, y: 0, width: device.width, height };
 
     const dpr = opts.retina ? 2 : 1;
     const slices = await captureSlices(page, clip.width, clip.height, device.height, dpr);
     mark("slices");
-    // Very long pages can exceed the 4.5 MB response limit: re-encode at lower quality
-    // until it fits (only the joining step repeats, not the capture)
-    let quality = opts.quality;
-    let buffer: Uint8Array = await joinSlices(slices, clip.width, clip.height, dpr, quality);
-    while (buffer.byteLength > MAX_BYTES && quality > 40) {
-      quality = Math.max(40, quality - 15);
-      buffer = await joinSlices(slices, clip.width, clip.height, dpr, quality);
-    }
+    // Full quality, always: the image is streamed back, so there's no size limit to squeeze under
+    const parts = await joinSlices(slices, clip.width, clip.height, dpr, opts.quality, Math.round(device.height * dpr));
     mark("join");
     if (process.env.PF_TIMING) console.log("[pf-timing]", device.id, url, `total ${Date.now() - t0}ms |`, timing.join(", "));
-    if (buffer.byteLength > MAX_BYTES) {
-      throw new Error("This page is too long for one image. Turn off Retina or full page and try again.");
-    }
 
-    return { buffer, width: device.width, height, truncated: opts.fullPage && pageHeight > maxHeight, broken, httpStatus };
+    return { parts, width: device.width, height, truncated: opts.fullPage && pageHeight > SAFETY_HEIGHT, broken, httpStatus };
   } finally {
     if (context) {
       await context.close().catch(() => {});

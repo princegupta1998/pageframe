@@ -49,7 +49,12 @@ Real visitors see a page after it has fully woken up. A headless browser doesn't
 - **Screen by screen:** the page is scrolled one screen at a time and each screen is photographed,
   then the photos are joined with sharp. Chrome only draws what's on screen, so memory stays flat on
   long posts, and every image has been on screen (and therefore drawn) before it's photographed.
-  If a page still crashes, Chrome is restarted and retried; as a last resort the top 6,000px are saved.
+  If Chrome crashes, it's restarted and the full page is captured again. A partial screenshot
+  is never returned: if it still fails, the tile shows an error with a Retry button.
+- **No height limit:** every page is captured top to bottom at the chosen quality. The image is
+  streamed back, so Vercel's 4.5 MB response limit doesn't apply. A JPEG can't be taller than
+  65,535 pixels, so the rare page taller than ~60,000 pixels is saved as `part-1`, `part-2`...
+  which line up exactly. Endless (infinite-scroll) pages stop at a 100,000px safety limit.
 - **Lazy loading:** `data-src` / `data-lazy-src` images, lazy iframes and Elementor lazy backgrounds
   are switched on, then the page is scrolled slowly and every image and background is waited for.
 - **Animations:** finished instantly; Elementor, AOS and WOW.js entrance animations are shown.
@@ -113,7 +118,7 @@ Untick "Capture the whole page" for a quick first-screen check (~5 seconds).
 | `NEXT_PUBLIC_MAX_SITES` | 20 | Websites per run |
 | `NEXT_PUBLIC_MAX_SHOTS` | 150 | Screenshots per run |
 | `SHOTS_PER_IP_PER_10_MIN` | 120 | Speed bump per visitor (per server instance) |
-| `MAX_PAGE_HEIGHT` | 16000 | Longest page height captured, in pixels |
+| `MAX_PAGE_HEIGHT` | 100000 | Safety stop for endless (infinite-scroll) pages only, in pixels |
 | `CHROME_PATH` | auto | Local Chrome path, for `npm run dev` only |
 | `SHOTS_PER_INSTANCE` | 1 on Vercel, 2 locally | Screenshots running at once in one server instance |
 | `PAGEFRAME_PASSCODE` | off | Team passcode. When set, the tool asks for it once per browser; nobody without it can take screenshots |

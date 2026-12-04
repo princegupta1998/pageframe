@@ -46,13 +46,21 @@ async function requestShot(s: Shot, options: CaptureOptions, login: Login | null
         body: JSON.stringify({ url: s.url, device: s.device, options, login }),
       });
       if (res.ok) {
-        const blob = await res.blob();
+        // One JPEG, or (for pages taller than a JPEG can hold) several parts back to back
+        const all = await res.blob();
+        const sizes = (res.headers.get("x-part-sizes") || String(all.size)).split(",").map(Number);
+        const heights = (res.headers.get("x-part-heights") || res.headers.get("x-height") || "0").split(",").map(Number);
+        const partBlobs: Blob[] = [];
+        for (let i = 0, at = 0; i < sizes.length; at += sizes[i], i++) partBlobs.push(all.slice(at, at + sizes[i], "image/jpeg"));
+        const blob = partBlobs[0];
+        const extraParts = partBlobs.slice(1).map((b, i) => ({ blob: b, src: URL.createObjectURL(b), height: heights[i + 1] || 0 }));
         return {
           status: "done", blob, src: URL.createObjectURL(blob),
+          extraParts: extraParts.length ? extraParts : undefined,
+          firstPartHeight: heights[0] || undefined,
           width: Number(res.headers.get("x-width")) || undefined,
           height: Number(res.headers.get("x-height")) || undefined,
           truncated: res.headers.get("x-truncated") === "1",
-          reduced: res.headers.get("x-reduced") === "1",
           httpStatus: Number(res.headers.get("x-status")) || undefined,
           broken: (() => {
             try { return JSON.parse(decodeURIComponent(res.headers.get("x-broken-images") || "%5B%5D")) as string[]; }
@@ -230,7 +238,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
     if (estimate > MAX_SHOTS) return setError(`That's ${estimate} screenshots. The limit is ${MAX_SHOTS} per run, so pick fewer websites or devices.`);
     if (loginOn && !loginUser && !loginPass) return setError("Enter the site's username and password, or turn off \"Password-protected site\".");
 
-    run?.shots.forEach((s) => s.src && URL.revokeObjectURL(s.src));
+    run?.shots.forEach((s) => { if (s.src) URL.revokeObjectURL(s.src); s.extraParts?.forEach((p) => URL.revokeObjectURL(p.src)); });
     stopRef.current = false;
     const opts = { ...options };
     runOpts.current = opts;
@@ -331,6 +339,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
           patchShot(prior.id, { ...prior, retakeError: result.error });
         } else {
           if (prior.src) URL.revokeObjectURL(prior.src);
+          prior.extraParts?.forEach((p) => URL.revokeObjectURL(p.src));
           patchShot(prior.id, { ...result, error: result.error, retakeError: undefined });
         }
       }

@@ -38,48 +38,44 @@ export async function POST(req: Request) {
   try { login = await siteLoginFor(url, sanitizeLogin(body.login)); }
   catch (e) { return fail(401, friendlyError(e)); }
 
-  const take = (heightLimit?: number) =>
-    withSlot(async () => captureShot(await getBrowser(), { url, device, opts, heightLimit, login }));
-  // Shorter fallback capture when the full page can't be done
-  const FALLBACK_HEIGHT = 6000;
+  const take = () => withSlot(async () => captureShot(await getBrowser(), { url, device, opts, login }));
 
   try {
     let shot;
-    let reduced = false;
     try {
       shot = await take();
     } catch (e) {
       const kind = failureKind(e);
       console.warn(`first attempt failed (${kind})`, url, device.id, String((e as Error)?.message).slice(0, 200));
-      if (kind === "navigated") {
-        shot = await take();
-      } else if (kind === "crash") {
-        // Fresh browser and the full page again; if it crashes a second time, go shorter
-        await resetBrowser();
-        try {
-          shot = await take();
-        } catch (e2) {
-          if (failureKind(e2) !== "crash" && failureKind(e2) !== "too-big") throw e2;
-          await resetBrowser();
-          shot = await take(FALLBACK_HEIGHT);
-          reduced = true;
-        }
-      } else if (kind === "too-big") {
-        // A partial screenshot beats none
-        shot = await take(FALLBACK_HEIGHT);
-        reduced = true;
-      } else {
-        throw e;
-      }
+      // Never fall back to a partial screenshot. A crash gets a fresh browser and the
+      // full page again; if that fails too, the user gets an error and a Retry button.
+      if (kind === "crash" || kind === "too-big") await resetBrowser();
+      if (kind === "other") throw e;
+      shot = await take();
     }
-    return new Response(shot.buffer as Uint8Array<ArrayBuffer>, {
+
+    // Streamed, because Vercel limits normal responses to 4.5 MB but not streamed ones.
+    // One part = a plain JPEG. Several parts (pages taller than a JPEG can hold) are sent
+    // back to back, with their sizes in X-Part-Sizes so the page can split them again.
+    const parts = shot.parts;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const CHUNK = 256 * 1024;
+        for (const p of parts) {
+          for (let i = 0; i < p.buffer.byteLength; i += CHUNK) controller.enqueue(p.buffer.subarray(i, i + CHUNK));
+        }
+        controller.close();
+      },
+    });
+    return new Response(body, {
       headers: {
-        "Content-Type": "image/jpeg",
+        "Content-Type": parts.length === 1 ? "image/jpeg" : "application/octet-stream",
         "Cache-Control": "no-store",
         "X-Width": String(shot.width),
         "X-Height": String(shot.height),
         "X-Truncated": shot.truncated ? "1" : "0",
-        "X-Reduced": reduced ? "1" : "0",
+        "X-Part-Sizes": parts.map((p) => p.buffer.byteLength).join(","),
+        "X-Part-Heights": parts.map((p) => p.height).join(","),
         "X-Status": String(shot.httpStatus),
         "X-Broken-Images": encodeURIComponent(JSON.stringify(shot.broken)),
       },

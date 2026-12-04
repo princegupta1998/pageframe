@@ -16,11 +16,14 @@ export interface Shot {
   status: ShotStatus;
   error?: string;
   blob?: Blob;
+  /** Pages taller than a JPEG can hold: the following parts, top to bottom (rare) */
+  extraParts?: { blob: Blob; src: string; height: number }[];
+  /** Height of the first image (the whole page unless it was split into parts) */
+  firstPartHeight?: number;
   src?: string;
   width?: number;
   height?: number;
   truncated?: boolean;
-  reduced?: boolean;
   broken?: string[];
   httpStatus?: number;
   /** A retake of a good screenshot failed: the old image is kept, this says why */
@@ -90,12 +93,21 @@ export default function Results({ run, onStop, onRetry }: { run: Run; onStop: ()
       const files: Record<string, Uint8Array> = {};
       for (const s of run.shots) {
         if (s.status !== "done" || !s.blob) continue;
-        files[`${folder}/${s.site}/${s.device.replace(":", "-")}/${fileName(s)}`] = new Uint8Array(await s.blob.arrayBuffer());
+        const dir = `${folder}/${s.site}/${s.device.replace(":", "-")}`;
+        if (!s.extraParts?.length) {
+          files[`${dir}/${fileName(s)}`] = new Uint8Array(await s.blob.arrayBuffer());
+        } else {
+          // A very tall page: part-1, part-2... placed one under the other = the full page
+          const all = [s.blob, ...s.extraParts.map((p) => p.blob)];
+          for (let k = 0; k < all.length; k++) {
+            files[`${dir}/${fileName(s).replace(/\.jpg$/, `-part-${k + 1}.jpg`)}`] = new Uint8Array(await all[k].arrayBuffer());
+          }
+        }
       }
       const csv = [["site", "page", "device", "url", "status", "note"],
         ...run.shots.map((s) => [s.site, s.label, s.device, s.url,
           s.status === "done" ? (s.httpStatus && s.httpStatus >= 400 ? `ok (page returned ${s.httpStatus})` : "ok") : s.status === "missing" ? "not on site" : s.status,
-          s.error ?? [s.reduced ? "shortened to fit memory" : s.truncated ? "cut at maximum height" : "", s.broken?.length ? `broken images on the site: ${s.broken.join(" | ")}` : ""].filter(Boolean).join("; ")])]
+          s.error ?? [s.truncated ? "endless page: stopped at the safety limit" : "", s.extraParts?.length ? `very tall page: saved in ${s.extraParts.length + 1} parts` : "", s.broken?.length ? `broken images on the site: ${s.broken.join(" | ")}` : ""].filter(Boolean).join("; ")])]
         .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
       files[`${folder}/report.csv`] = new TextEncoder().encode(csv);
       // level 0: JPEGs are already compressed, so zipping is instant
@@ -196,7 +208,9 @@ export default function Results({ run, onStop, onRetry }: { run: Run; onStop: ()
                     // How far the image must move up = its height in the tile minus the window height.
                     const frameW = style.width;
                     const frameH = frameW * (d.height / d.width);
-                    const imageH = s.width && s.height ? frameW * (s.height / s.width) : frameH;
+                    // The tile shows the first image (the whole page unless it was split into parts)
+                    const shownH = s.firstPartHeight ?? s.height;
+                    const imageH = s.width && shownH ? frameW * (shownH / s.width) : frameH;
                     const shift = Math.max(0, imageH - frameH);
                     // Same reading speed for every page (about 150px per second at tile size),
                     // so long pages take longer instead of rushing past
@@ -278,19 +292,29 @@ function Lightbox({ shots, startId, onClose, onRetake }: {
         <button className={lbBtn} disabled={i === shots.length - 1} onClick={() => setI(i + 1)} aria-label="Next">›</button>
         <a className={lbBtn} href={s.url} target="_blank" rel="noopener noreferrer">Open page</a>
         {onRetake && <button className={lbBtn} onClick={() => onRetake(s.id)} title="Take this screenshot again">↻ Retake</button>}
-        <button className={lbBtn} onClick={() => s.blob && download(s.blob, `${s.site}-${s.device.replace(":", "-")}-${fileName(s)}`)}>Download</button>
+        <button className={lbBtn} onClick={() => {
+          if (!s.blob) return;
+          const base = `${s.site}-${s.device.replace(":", "-")}-${fileName(s)}`;
+          if (!s.extraParts?.length) return download(s.blob, base);
+          [s.blob, ...s.extraParts.map((p) => p.blob)].forEach((b, k) => download(b, base.replace(/\.jpg$/, `-part-${k + 1}.jpg`)));
+        }}>Download</button>
         <button className={lbBtn} onClick={onClose}>Close</button>
       </div>
       <div className="overflow-auto px-5 py-5">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={s.src} alt={`${s.label} on ${devName(s.device)}`} style={{ width: Math.min(s.width ?? 1400, 1400) }}
           className="mx-auto block h-auto max-w-full rounded shadow-[0_10px_40px_rgba(0,0,0,.4)]" />
+        {/* Further parts of a very tall page, directly underneath so it reads as one page */}
+        {s.extraParts?.map((p, k) => (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img key={k} src={p.src} alt={`${s.label}, part ${k + 2}`} style={{ width: Math.min(s.width ?? 1400, 1400) }}
+            className="mx-auto block h-auto max-w-full" />
+        ))}
         {!!s.httpStatus && s.httpStatus >= 400 && (
           <p className="mb-3 text-center text-sm font-semibold text-[#FFB4A3]">This page returned HTTP {s.httpStatus}{blockedHint(s.httpStatus)}: what you see is the site's error page.</p>
         )}
-        {s.reduced
-          ? <p className="mt-3 text-center text-sm text-[#93A0B4]">The full page was too heavy to capture, so this image shows the top part only.</p>
-          : s.truncated && <p className="mt-3 text-center text-sm text-[#93A0B4]">This page is very long, so the image stops at the maximum height.</p>}
+        {s.truncated && <p className="mt-3 text-center text-sm text-[#93A0B4]">This page keeps loading more content as you scroll (endless page), so the capture stopped at 100,000px.</p>}
+        {!!s.extraParts?.length && <p className="mt-3 text-center text-sm text-[#93A0B4]">This page is taller than one image file can hold, so it's saved as {s.extraParts.length + 1} parts in the ZIP.</p>}
         {!!s.broken?.length && (
           <div className="mx-auto mt-4 max-w-3xl rounded-lg border border-[#5A2A22] bg-[#2A1714] p-4 text-sm text-[#FFB4A3]">
             <b className="block">These images are broken on the live site (they fail for real visitors too):</b>
