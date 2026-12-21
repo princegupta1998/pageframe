@@ -3,6 +3,8 @@ import ScreenshotApp from "@/components/screenshot-app";
 import { AdSlot } from "@/components/ads";
 import { SITE, ADSENSE } from "@/lib/site";
 import { DEVICES } from "@/lib/devices";
+import { GUIDES } from "@/content/guides";
+import { ProofVisual } from "@/components/proof-visual";
 
 const FEATURES: [string, string][] = [
   ["The whole page, every time", "Captured top to bottom with no height limit. Very tall pages are never cut or shrunk."],
@@ -38,102 +40,145 @@ export default function Home() {
       mainEntity: FAQ.map(([q, a]) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })),
     },
   ];
+  const steps: [string, string][] = [
+    ["Paste one or more addresses", "A domain like example.com or the full link to a page. Up to 20 sites at once."],
+    ["Choose pages and devices", "Exact pages, key pages or the whole sitemap, on any mix of screens."],
+    ["Download the results", "Preview each screenshot, retake any you like, then download one organised ZIP."],
+  ];
+  const users: [string, string][] = [
+    ["Designers and developers", "Check every breakpoint before launch, and compare before and after a change."],
+    ["Agencies", "Send clients complete screenshots of their site on every device."],
+    ["SEO and QA teams", "Review a whole site from its sitemap and spot broken images and error pages."],
+    ["Marketers and writers", "Grab clean full-page captures for case studies, decks and documentation."],
+  ];
+  const scale = 0.085; // devices drawn to scale
   return (
     <>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }} />
-      <main className="mx-auto max-w-6xl px-5 pb-4 pt-10">
-        <div className="mb-8 max-w-3xl">
-          <h1 className="text-balance text-[2rem] font-bold leading-tight tracking-tight sm:text-[2.5rem]">
-            Full-page website screenshots on every device
-          </h1>
-          <p className="mt-2 max-w-2xl text-[1.05rem] text-muted">
-            Paste a link, pick your devices, and get complete screenshots of the whole page, with lazy images,
-            animations and cookie banners handled. Capture one page or a whole site, and download everything as one ZIP.
-          </p>
-        </div>
-        <ScreenshotApp />
+      <main>
+        <section className="mx-auto grid max-w-6xl items-center gap-10 px-5 pb-10 pt-12 md:grid-cols-[1fr_minmax(0,0.95fr)] md:pt-16">
+          <div>
+            <h1 className="max-w-[13ch] text-balance text-[2.6rem] font-extrabold leading-[1.02] tracking-[-0.035em] sm:text-[3.4rem] lg:text-[3.9rem]">
+              Capture the whole page, not just the screen.
+            </h1>
+            <p className="mt-5 max-w-[34rem] text-[1.12rem] leading-relaxed text-muted">
+              Free full-page website screenshots on desktop, tablet and phone. Lazy images, animations and cookie
+              banners are handled for you. Capture one page or a whole site, and download everything as one ZIP.
+            </p>
+            <ul className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-[0.95rem] font-medium">
+              {["No sign-up", "Nothing stored", "Works on any website"].map((t) => (
+                <li key={t} className="flex items-center gap-2">
+                  <svg viewBox="0 0 12 12" className="size-3 text-accent" aria-hidden="true"><path d="M1 4V1h3M8 1h3v3M11 8v3H8M4 11H1V8" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
+                  {t}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <ProofVisual className="hidden h-auto w-full md:block" />
+        </section>
+
+        <section id="tool" aria-label="Screenshot tool" className="mx-auto max-w-6xl scroll-mt-6 px-5">
+          <ScreenshotApp />
+        </section>
       </main>
 
       <AdSlot slot={ADSENSE.slots.home} />
 
       <div className="mx-auto max-w-6xl px-5">
-        <section aria-labelledby="features" className="mt-14">
-          <h2 id="features" className="text-2xl font-bold tracking-tight">Screenshots that match what visitors really see</h2>
-          <ul className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <section aria-labelledby="features" className="mt-24 grid gap-10 lg:grid-cols-[19rem_1fr]">
+          <div className="lg:sticky lg:top-8 lg:self-start">
+            <h2 id="features" className="text-[1.9rem] font-extrabold leading-tight tracking-[-0.025em]">Screenshots that match what visitors see</h2>
+            <p className="mt-3 text-muted">Most tools photograph a page the instant it loads. {SITE.name} waits for it to finish, the way a person would.</p>
+          </div>
+          <ul className="grid gap-x-10 sm:grid-cols-2">
             {FEATURES.map(([t, d]) => (
-              <li key={t} className="rounded-2xl border border-line bg-surface p-5">
-                <h3 className="font-semibold">{t}</h3>
-                <p className="mt-1 text-sm text-muted">{d}</p>
+              <li key={t} className="border-t border-line py-5">
+                <h3 className="text-[1.05rem] font-bold">{t}</h3>
+                <p className="mt-1.5 text-[0.95rem] leading-relaxed text-muted">{d}</p>
               </li>
             ))}
           </ul>
         </section>
 
-        <section aria-labelledby="how" className="mt-16 grid gap-8 lg:grid-cols-2">
-          <div>
-            <h2 id="how" className="text-2xl font-bold tracking-tight">How it works</h2>
-            <ol className="mt-5 space-y-4">
-              {[
-                ["Paste one or more addresses", "A domain like example.com or the full link to a page. Up to 20 sites at once."],
-                ["Choose what and where", "Exact pages, key pages or the whole sitemap, on any mix of devices."],
-                ["Download the results", "Preview each screenshot, retake any you like, then download one organised ZIP."],
-              ].map(([t, d], i) => (
-                <li key={t} className="flex gap-4">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-full bg-accent font-bold text-on-accent">{i + 1}</span>
-                  <span><b className="block">{t}</b><span className="text-sm text-muted">{d}</span></span>
+        <section aria-labelledby="how" className="mt-24">
+          <h2 id="how" className="text-[1.9rem] font-extrabold tracking-[-0.025em]">How it works</h2>
+          <ol className="mt-8 grid gap-8 md:grid-cols-3">
+            {steps.map(([t, d], i) => (
+              <li key={t} className="border-t-2 border-ink pt-4">
+                <span className="text-[2.6rem] font-extrabold leading-none tracking-[-0.04em] text-accent tabular-nums">{i + 1}</span>
+                <h3 className="mt-3 text-[1.1rem] font-bold">{t}</h3>
+                <p className="mt-1.5 text-[0.95rem] leading-relaxed text-muted">{d}</p>
+              </li>
+            ))}
+          </ol>
+        </section>
+
+        <section aria-labelledby="devices" className="mt-24">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2 id="devices" className="text-[1.9rem] font-extrabold tracking-[-0.025em]">Devices included, drawn to scale</h2>
+              <p className="mt-2 max-w-2xl text-muted">Each device uses its real screen size and browser identity, so mobile menus and layouts look exactly as they do on a phone. Or set any custom width from 320 to 3840 px.</p>
+            </div>
+          </div>
+          <div className="mt-8 overflow-x-auto pb-2">
+            <ul className="flex min-w-max">
+              {DEVICES.map((d) => (
+                <li key={d.id} className="flex flex-col">
+                  <span className="flex items-end justify-center border-b-2 border-ink px-4 pb-2" style={{ height: Math.round(1366 * scale) + 12 }}>
+                    <span className={`block border-2 border-ink bg-surface ${d.mobile ? "rounded-[6px]" : "rounded-[3px]"}`}
+                      style={{ width: Math.round(d.width * scale), height: Math.round(d.height * scale) }} />
+                  </span>
+                  <span className="mt-3 px-2 text-center">
+                    <span className="block text-[0.9rem] font-semibold leading-tight">{d.name}</span>
+                    <span className="block text-[0.82rem] tabular-nums text-muted">{d.width} × {d.height}</span>
+                  </span>
                 </li>
               ))}
-            </ol>
-          </div>
-          <div>
-            <h2 className="text-2xl font-bold tracking-tight">Devices included</h2>
-            <p className="mt-2 text-sm text-muted">Each device uses its real screen size and browser identity, so mobile menus and layouts look exactly as they do on a phone.</p>
-            <table className="mt-4 w-full text-sm">
-              <thead><tr className="text-left text-muted"><th className="pb-2 font-medium">Device</th><th className="pb-2 font-medium">Screen size</th></tr></thead>
-              <tbody>
-                {DEVICES.map((d) => (
-                  <tr key={d.id} className="border-t border-line"><td className="py-2">{d.name}</td><td className="py-2 tabular-nums">{d.width} × {d.height}</td></tr>
-                ))}
-                <tr className="border-t border-line"><td className="py-2">Custom</td><td className="py-2">Any width from 320 to 3840 px</td></tr>
-              </tbody>
-            </table>
+            </ul>
           </div>
         </section>
 
-        <section aria-labelledby="uses" className="mt-16">
-          <h2 id="uses" className="text-2xl font-bold tracking-tight">Who uses it</h2>
-          <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4 text-sm">
-            {[
-              ["Web designers and developers", "Check every breakpoint before launch, and compare before and after a change."],
-              ["Agencies", "Send clients complete, professional screenshots of their site on every device."],
-              ["SEO and QA teams", "Review a whole site from its sitemap and spot broken images and error pages."],
-              ["Marketers and writers", "Grab clean full-page captures for case studies, decks and documentation."],
-            ].map(([t, d]) => (
-              <div key={t} className="rounded-2xl border border-line bg-surface p-5"><h3 className="font-semibold">{t}</h3><p className="mt-1 text-muted">{d}</p></div>
+        <section aria-labelledby="uses" className="mt-24">
+          <h2 id="uses" className="text-[1.9rem] font-extrabold tracking-[-0.025em]">Who uses it</h2>
+          <div className="mt-8 grid gap-x-8 gap-y-6 sm:grid-cols-2 lg:grid-cols-4">
+            {users.map(([t, d]) => (
+              <div key={t} className="border-t border-line pt-4">
+                <h3 className="font-bold">{t}</h3>
+                <p className="mt-1.5 text-[0.95rem] leading-relaxed text-muted">{d}</p>
+              </div>
             ))}
           </div>
         </section>
 
-        <section aria-labelledby="faq" className="mt-16">
-          <h2 id="faq" className="text-2xl font-bold tracking-tight">Frequently asked questions</h2>
-          <div className="mt-5 divide-y divide-line rounded-2xl border border-line bg-surface">
+        <section aria-labelledby="faq" className="mt-24 grid gap-8 lg:grid-cols-[19rem_1fr]">
+          <h2 id="faq" className="text-[1.9rem] font-extrabold leading-tight tracking-[-0.025em]">Questions people ask</h2>
+          <div className="border-b border-line">
             {FAQ.map(([q, a]) => (
-              <details key={q} className="group px-5 py-4">
-                <summary className="cursor-pointer list-none font-semibold marker:hidden">
-                  <span className="mr-2 inline-block text-accent transition-transform group-open:rotate-90">›</span>{q}
+              <details key={q} className="group border-t border-line">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 text-[1.05rem] font-semibold marker:hidden [&::-webkit-details-marker]:hidden">
+                  {q}
+                  <span aria-hidden="true" className="relative size-4 shrink-0">
+                    <span className="absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 bg-ink" />
+                    <span className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-ink transition-transform group-open:scale-y-0" />
+                  </span>
                 </summary>
-                <p className="mt-2 pl-5 text-sm text-muted">{a}</p>
+                <p className="max-w-[65ch] pb-5 leading-relaxed text-muted">{a}</p>
               </details>
             ))}
           </div>
         </section>
 
-        <section className="mt-16 rounded-2xl border border-line bg-surface p-6">
-          <h2 className="text-xl font-bold">Guides</h2>
-          <ul className="mt-3 space-y-1.5 text-sm">
-            <li><Link href="/guides/how-to-take-a-full-page-screenshot" className="text-accent hover:underline">How to take a full-page screenshot in any browser</Link></li>
-            <li><Link href="/guides/why-screenshots-come-out-blank" className="text-accent hover:underline">Why full-page screenshots come out blank or broken</Link></li>
-            <li><Link href="/guides/responsive-design-testing-checklist" className="text-accent hover:underline">Responsive design testing: a screenshot checklist</Link></li>
+        <section aria-labelledby="guides" className="mt-24 grid gap-8 lg:grid-cols-[19rem_1fr]">
+          <h2 id="guides" className="text-[1.9rem] font-extrabold leading-tight tracking-[-0.025em]">Guides</h2>
+          <ul className="border-b border-line">
+            {GUIDES.map((g) => (
+              <li key={g.slug} className="border-t border-line">
+                <Link href={`/guides/${g.slug}`} className="group block py-4">
+                  <span className="block text-[1.05rem] font-semibold underline decoration-transparent decoration-2 underline-offset-4 transition-colors group-hover:decoration-accent">{g.title}</span>
+                  <span className="mt-1 block text-[0.95rem] text-muted">{g.description}</span>
+                </Link>
+              </li>
+            ))}
           </ul>
         </section>
       </div>

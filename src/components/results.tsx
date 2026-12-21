@@ -165,7 +165,7 @@ export default function Results({ run, onStop, onRetry }: { run: Run; onStop: ()
       </div>
 
       {run.phase === "discovering" && !total && (
-        <p className="pf-pulse rounded-2xl border border-line bg-surface p-10 text-center text-muted">Finding the key pages on each site…</p>
+        <p className="pf-pulse rounded-[14px] border border-line bg-surface p-10 text-center text-muted">Finding the key pages on each site…</p>
       )}
 
       {[...sites].map(([site, pages]) => (
@@ -175,7 +175,7 @@ export default function Results({ run, onStop, onRetry }: { run: Run; onStop: ()
             <p className="mb-3 rounded-lg border border-line bg-surface px-4 py-2.5 text-sm text-muted">{run.notes[site]}</p>
           )}
           {[...pages.values()].map((pg) => (
-            <div key={pg.label} className="mb-3.5 rounded-2xl border border-line bg-surface px-4 pb-4 pt-3.5">
+            <div key={pg.label} className="mb-3.5 rounded-[14px] border border-line bg-surface px-4 pb-4 pt-3.5">
               <div className="mb-3 flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-4">
                 <b className="whitespace-nowrap">{pretty(pg.label)}</b>
                 {pg.url && (

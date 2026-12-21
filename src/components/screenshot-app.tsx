@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { DEVICES, DEFAULT_DEVICES, getDevice } from "@/lib/devices";
 import { DEFAULT_OPTIONS, type CaptureOptions } from "@/lib/options";
@@ -132,11 +132,27 @@ async function requestShot(s: Shot, options: CaptureOptions, login: Login | null
   return { status: "failed", error: "Could not capture this page." };
 }
 
+/** One numbered row of the form: label on the left on wide screens, controls on the right. */
+function Step({ n, title, hint, children }: { n: number; title: string; hint: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-4 border-b border-line px-5 py-6 sm:px-7 lg:grid-cols-[14rem_1fr] lg:gap-8">
+      <div className="flex gap-3">
+        <span className="grid size-7 shrink-0 place-items-center rounded-full border-2 border-ink text-[0.85rem] font-extrabold tabular-nums">{n}</span>
+        <div>
+          <h2 className="text-[1.05rem] font-bold leading-7">{title}</h2>
+          <p className="mt-0.5 text-[0.88rem] leading-snug text-muted">{hint}</p>
+        </div>
+      </div>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
 function Glyph({ width, height, mobile, dashed }: { width: number; height: number; mobile?: boolean; dashed?: boolean }) {
   const k = 0.058;
   return (
     <span
-      className={`block border-2 bg-surface transition-colors ${mobile ? "rounded-md" : "rounded"} ${dashed ? "border-dashed" : ""} border-muted group-has-[:checked]:border-accent`}
+      className={`block border-2 transition-colors ${mobile ? "rounded-md" : "rounded"} ${dashed ? "border-dashed" : ""} border-muted bg-sunken group-has-[:checked]:border-ink group-has-[:checked]:bg-surface`}
       style={{ width: Math.round(width * k), height: Math.round(height * k) }}
     />
   );
@@ -376,155 +392,163 @@ export default function ScreenshotApp() {
   return (
     <div>
         <form
-          className="rounded-2xl border border-line bg-surface p-5 sm:p-7"
+          className="overflow-hidden rounded-[14px] border border-line bg-surface shadow-[0_1px_0_var(--line),0_18px_40px_-24px_rgba(18,27,46,.35)]"
           onSubmit={(e) => { e.preventDefault(); if (!running) start(); }}
           noValidate
         >
-          <label className="mb-7 block">
-            <span className="block font-semibold">Websites</span>
-            <span className="mb-2 block text-sm text-muted">One per line. A domain like example.com, or the full address of a page.</span>
+          <Step n={1} title="Websites" hint="One per line. A domain like example.com, or the full address of a page.">
             <textarea
               value={urlsText}
               onChange={(e) => setUrlsText(e.target.value)}
-              rows={5}
+              rows={4}
               spellCheck={false}
               placeholder={"example.com\nexample.com/pricing"}
               aria-label="Website addresses, one per line"
-              className="w-full resize-y rounded-lg border border-line bg-sunken px-3 py-2.5 font-mono text-sm outline-none focus:border-accent focus:ring-[3px] focus:ring-accent-soft"
+              className="pf-field block resize-y px-3.5 py-3 font-mono text-[0.92rem] leading-relaxed"
             />
-          </label>
+          </Step>
 
-          <fieldset className="mb-7">
-            <legend className="mb-2.5 font-semibold">What to capture</legend>
-            <div className="grid gap-2.5 sm:grid-cols-3">
-              {([
-                ["urls", "Exact pages", "Only the addresses you listed."],
-                ["key", "Key pages", "Finds home, about, services, pricing, contact, blog, a post, privacy and terms. Any website; WordPress also gets category and author pages."],
-                ["sitemap", "All pages", `Every page in the site's sitemap, up to ${MAX_SITEMAP_PAGES} per site.`],
-              ] as const).map(([value, title, text]) => (
-                <label key={value} className="cursor-pointer">
-                  <input type="radio" name="mode" value={value} checked={mode === value}
-                    onChange={() => setMode(value)} className="peer sr-only" />
-                  <span className="block h-full rounded-lg border border-line bg-sunken px-3.5 py-3 peer-checked:border-accent peer-checked:bg-accent-soft peer-checked:shadow-[inset_0_0_0_1px_var(--accent)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent">
-                    <b className="block font-semibold">{title}</b>
-                    <small className="text-[0.84rem] text-muted">{text}</small>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          <div className="mb-7 rounded-lg border border-line bg-sunken px-3.5 py-3">
-            <label className="flex cursor-pointer items-start gap-2.5">
-              <input type="checkbox" checked={loginOn} onChange={(e) => setLoginOn(e.target.checked)} className="mt-1 accent-accent" />
-              <span>
-                <b className="block font-semibold">Password-protected site</b>
-                <small className="text-[0.84rem] text-muted">For staging sites that show a login box before they open.</small>
-              </span>
-            </label>
-            {loginOn && (
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <label className="grid gap-1 text-[0.9rem] font-medium">Username
-                  <input value={loginUser} onChange={(e) => setLoginUser(e.target.value)} autoComplete="off" spellCheck={false}
-                    className="rounded-lg border border-line bg-surface px-3 py-2 font-normal outline-none focus:border-accent focus:ring-[3px] focus:ring-accent-soft" />
-                </label>
-                <label className="grid gap-1 text-[0.9rem] font-medium">Password
-                  <span className="flex gap-2">
-                    <input type={showPass ? "text" : "password"} value={loginPass} onChange={(e) => setLoginPass(e.target.value)} autoComplete="off"
-                      className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 font-normal outline-none focus:border-accent focus:ring-[3px] focus:ring-accent-soft" />
-                    <button type="button" onClick={() => setShowPass((v) => !v)}
-                      className="rounded-lg border border-line bg-surface px-3 text-sm font-semibold text-muted hover:text-ink">{showPass ? "Hide" : "Show"}</button>
-                  </span>
-                </label>
-                <p className="text-[0.84rem] text-muted sm:col-span-2">
-                  Only sent to sites that ask for a password, never to other sites in the list. Not saved anywhere.
-                  Different logins per site? Write them in the address: <code className="font-mono">https://user:pass@staging.site.com</code>
-                </p>
+          <Step n={2} title="What to capture" hint="Just the pages you typed, the main pages of each site, or everything in its sitemap.">
+            <fieldset>
+              <legend className="sr-only">What to capture</legend>
+              <div className="grid gap-3 sm:grid-cols-3">
+                {([
+                  ["urls", "Exact pages", "Only the addresses you listed."],
+                  ["key", "Key pages", "Home, about, services, pricing, contact, blog, a post, privacy and terms. WordPress also gets category and author pages."],
+                  ["sitemap", "All pages", `Every page in the site's sitemap, up to ${MAX_SITEMAP_PAGES} per site.`],
+                ] as const).map(([value, title, text]) => (
+                  <label key={value} className="pf-crop cursor-pointer">
+                    <input type="radio" name="mode" value={value} checked={mode === value}
+                      onChange={() => setMode(value)} className="sr-only" />
+                    <span className="pf-choice px-4 py-3.5">
+                      <b className="block font-bold">{title}</b>
+                      <small className="mt-0.5 block text-[0.85rem] leading-snug text-muted">{text}</small>
+                    </span>
+                  </label>
+                ))}
               </div>
-            )}
-          </div>
+            </fieldset>
 
-          <fieldset className="mb-7">
-            <legend className="mb-2.5 font-semibold">Devices</legend>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {DEVICES.map((d) => (
-                <label key={d.id} title={`${d.width} × ${d.height}`}
-                  className="group relative grid cursor-pointer content-end justify-items-center gap-0.5 rounded-lg border border-line bg-sunken px-2 pb-2.5 pt-3 text-center has-[:checked]:border-accent has-[:checked]:bg-accent-soft has-[:checked]:shadow-[inset_0_0_0_1px_var(--accent)] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent">
-                  <input type="checkbox" className="sr-only" checked={devices.includes(d.id)} onChange={() => toggleDevice(d.id)} />
-                  <span className="mb-1.5 flex h-[84px] items-end"><Glyph width={d.width} height={d.height} mobile={d.mobile} /></span>
-                  <span className="text-[0.86rem] font-semibold">{d.name}</span>
-                  <span className="text-[0.78rem] tabular-nums text-muted">{d.width} × {d.height}</span>
-                </label>
-              ))}
-              <label className="group relative grid cursor-pointer content-end justify-items-center gap-0.5 rounded-lg border border-line bg-sunken px-2 pb-2.5 pt-3 text-center has-[:checked]:border-accent has-[:checked]:bg-accent-soft has-[:checked]:shadow-[inset_0_0_0_1px_var(--accent)]">
-                <input type="checkbox" className="sr-only" checked={customOn} onChange={(e) => setCustomOn(e.target.checked)} />
-                <span className="mb-1.5 flex h-[84px] items-end"><Glyph width={1366} height={900} dashed /></span>
-                <span className="text-[0.86rem] font-semibold">Custom width</span>
-                <span className="flex items-center gap-1 text-[0.78rem] text-muted">
-                  <input type="text" inputMode="numeric" value={customWidth} aria-label="Custom width in pixels"
-                    aria-invalid={customOn && !customValid}
-                    onChange={(e) => { setCustomWidth(e.target.value.replace(/\D/g, "").slice(0, 4)); setCustomOn(true); }}
-                    className={`w-16 rounded border bg-surface px-1 py-0.5 text-ink ${customOn && !customValid ? "border-bad" : "border-line"}`} /> px
+            <div className="mt-4">
+              <label className="inline-flex cursor-pointer items-start gap-2.5">
+                <input type="checkbox" checked={loginOn} onChange={(e) => setLoginOn(e.target.checked)} className="mt-1 size-4 accent-accent" />
+                <span>
+                  <b className="font-semibold">Password-protected site</b>
+                  <small className="ml-2 text-[0.85rem] text-muted">For staging sites that show a login box before they open.</small>
                 </span>
               </label>
+              {loginOn && (
+                <div className="mt-3 grid gap-3 rounded-[10px] bg-sunken p-4 sm:grid-cols-2">
+                  <label className="grid gap-1 text-[0.9rem] font-semibold">Username
+                    <input value={loginUser} onChange={(e) => setLoginUser(e.target.value)} autoComplete="off" spellCheck={false}
+                      className="pf-field px-3 py-2 font-normal" />
+                  </label>
+                  <label className="grid gap-1 text-[0.9rem] font-semibold">Password
+                    <span className="flex gap-2">
+                      <input type={showPass ? "text" : "password"} value={loginPass} onChange={(e) => setLoginPass(e.target.value)} autoComplete="off"
+                        className="pf-field min-w-0 flex-1 px-3 py-2 font-normal" />
+                      <button type="button" onClick={() => setShowPass((v) => !v)}
+                        className="rounded-lg border border-line bg-surface px-3 text-sm font-semibold text-muted hover:text-ink">{showPass ? "Hide" : "Show"}</button>
+                    </span>
+                  </label>
+                  <p className="text-[0.85rem] text-muted sm:col-span-2">
+                    Only sent to sites that ask for a password, never to other sites in the list. Not saved anywhere.
+                    Different logins per site? Write them in the address: <code className="font-mono">https://user:pass@staging.site.com</code>
+                  </p>
+                </div>
+              )}
             </div>
-          </fieldset>
+          </Step>
 
-          <details className="mb-7">
-            <summary className="cursor-pointer py-1 font-semibold">More options</summary>
-            <div className="mt-4 grid gap-x-6 gap-y-3 sm:grid-cols-2">
-              {([
-                ["fullPage", "Capture the whole page, top to bottom (turn off for a quick first-screen check)"],
-                ["noCache", "Skip all caches (get the live, fresh version)"],
-                ["blockAds", "Block ads and trackers"],
-                ["hideCookies", "Hide cookie banners and popups"],
-                ["dark", "Dark mode, on sites that support it"],
-                ["retina", "Retina sharpness (2×, larger files)"],
-              ] as const).map(([key, text]) => (
-                <label key={key} className="flex cursor-pointer items-start gap-2.5 text-[0.92rem]">
-                  <input type="checkbox" checked={options[key]} onChange={(e) => setOpt(key, e.target.checked)}
-                    className="mt-1 accent-accent" />
-                  <span>{text}</span>
+          <Step n={3} title="Devices" hint="Pick as many as you like. Each one is a real screen size.">
+            <fieldset>
+              <legend className="sr-only">Devices</legend>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {DEVICES.map((d) => (
+                  <label key={d.id} title={`${d.width} × ${d.height}`} className="pf-crop group cursor-pointer">
+                    <input type="checkbox" className="sr-only" checked={devices.includes(d.id)} onChange={() => toggleDevice(d.id)} />
+                    <span className="pf-choice grid content-end justify-items-center gap-0.5 px-2 pb-3 pt-4 text-center">
+                      <span className="mb-2 flex h-[80px] items-end"><Glyph width={d.width} height={d.height} mobile={d.mobile} /></span>
+                      <span className="text-[0.9rem] font-bold">{d.name}</span>
+                      <span className="text-[0.8rem] tabular-nums text-muted">{d.width} × {d.height}</span>
+                    </span>
+                  </label>
+                ))}
+                <label className="pf-crop group cursor-pointer">
+                  <input type="checkbox" className="sr-only" checked={customOn} onChange={(e) => setCustomOn(e.target.checked)} />
+                  <span className="pf-choice grid content-end justify-items-center gap-0.5 px-2 pb-3 pt-4 text-center">
+                    <span className="mb-2 flex h-[80px] items-end"><Glyph width={1366} height={900} dashed /></span>
+                    <span className="text-[0.9rem] font-bold">Custom width</span>
+                    <span className="flex items-center gap-1 text-[0.8rem] text-muted">
+                      <input type="text" inputMode="numeric" value={customWidth} aria-label="Custom width in pixels"
+                        aria-invalid={customOn && !customValid}
+                        onChange={(e) => { setCustomWidth(e.target.value.replace(/\D/g, "").slice(0, 4)); setCustomOn(true); }}
+                        className={`w-16 rounded border bg-surface px-1 py-0.5 text-center text-ink ${customOn && !customValid ? "border-bad" : "border-line"}`} /> px
+                    </span>
+                  </span>
                 </label>
-              ))}
-              <span className="hidden sm:block" />
-              <label className="grid gap-1 text-[0.9rem] font-medium">Image quality
-                <select value={options.quality} onChange={(e) => setOpt("quality", Number(e.target.value))}
-                  className="rounded-lg border border-line bg-sunken px-3 py-2 font-normal">
-                  <option value={90}>High (bigger files)</option>
-                  <option value={80}>Balanced</option>
-                  <option value={65}>Small files</option>
-                </select>
-              </label>
-              <label className="grid gap-1 text-[0.9rem] font-medium">Extra wait before capture (seconds)
-                <input type="number" min={0} max={8} step={0.5} value={options.delay / 1000}
-                  onChange={(e) => setOpt("delay", Math.min(8000, Math.max(0, Math.round((Number(e.target.value) || 0) * 1000))))}
-                  className="rounded-lg border border-line bg-sunken px-3 py-2 font-normal" />
-              </label>
-              <label className="grid gap-1 text-[0.9rem] font-medium sm:col-span-2">Hide these elements
-                <span className="text-[0.84rem] font-normal text-muted">CSS selectors, one per line. Useful for chat widgets or sticky bars.</span>
-                <textarea value={options.hideSelectors} onChange={(e) => setOpt("hideSelectors", e.target.value)}
-                  rows={2} spellCheck={false} placeholder=".chat-widget"
-                  className="rounded-lg border border-line bg-sunken px-3 py-2 font-mono text-sm font-normal" />
-              </label>
-            </div>
-          </details>
+              </div>
+            </fieldset>
 
-          <div className="flex flex-wrap items-center gap-4">
-            <button type="submit" disabled={running || retrying}
-              className="rounded-lg bg-accent px-6 py-3 font-semibold text-on-accent hover:brightness-110 disabled:opacity-50">
+            <details className="group/opts mt-5">
+              <summary className="inline-flex cursor-pointer list-none items-center gap-2 font-semibold marker:hidden [&::-webkit-details-marker]:hidden">
+                <svg viewBox="0 0 10 10" className="size-2.5 transition-transform group-open/opts:rotate-90" aria-hidden="true"><path d="M3 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" /></svg>
+                More options
+              </summary>
+              <div className="mt-4 grid gap-x-6 gap-y-3 rounded-[10px] bg-sunken p-4 sm:grid-cols-2">
+                {([
+                  ["fullPage", "Capture the whole page, top to bottom (turn off for a quick first-screen check)"],
+                  ["noCache", "Skip all caches (get the live, fresh version)"],
+                  ["blockAds", "Block ads and trackers"],
+                  ["hideCookies", "Hide cookie banners and popups"],
+                  ["dark", "Dark mode, on sites that support it"],
+                  ["retina", "Retina sharpness (2×, larger files)"],
+                ] as const).map(([key, text]) => (
+                  <label key={key} className="flex cursor-pointer items-start gap-2.5 text-[0.93rem]">
+                    <input type="checkbox" checked={options[key]} onChange={(e) => setOpt(key, e.target.checked)}
+                      className="mt-1 size-4 accent-accent" />
+                    <span>{text}</span>
+                  </label>
+                ))}
+                <label className="grid gap-1 text-[0.9rem] font-semibold">Image quality
+                  <select value={options.quality} onChange={(e) => setOpt("quality", Number(e.target.value))}
+                    className="pf-field px-3 py-2 font-normal">
+                    <option value={90}>High (bigger files)</option>
+                    <option value={80}>Balanced</option>
+                    <option value={65}>Small files</option>
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[0.9rem] font-semibold">Extra wait before capture (seconds)
+                  <input type="number" min={0} max={8} step={0.5} value={options.delay / 1000}
+                    onChange={(e) => setOpt("delay", Math.min(8000, Math.max(0, Math.round((Number(e.target.value) || 0) * 1000))))}
+                    className="pf-field px-3 py-2 font-normal" />
+                </label>
+                <label className="grid gap-1 text-[0.9rem] font-semibold sm:col-span-2">Hide these elements
+                  <span className="text-[0.85rem] font-normal text-muted">CSS selectors, one per line. Useful for chat widgets or sticky bars.</span>
+                  <textarea value={options.hideSelectors} onChange={(e) => setOpt("hideSelectors", e.target.value)}
+                    rows={2} spellCheck={false} placeholder=".chat-widget"
+                    className="pf-field px-3 py-2 font-mono text-sm font-normal" />
+                </label>
+              </div>
+            </details>
+          </Step>
+
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-3 border-t border-line bg-sunken px-5 py-4 sm:px-7">
+            <button type="submit" disabled={running || retrying} className="pf-btn px-7 py-3.5 text-[1.02rem]">
               {running ? "Capturing…" : "Take screenshots"}
             </button>
-            {estimate > 0 && (
-              <span className={`text-sm ${mode !== "sitemap" && estimate > MAX_SHOTS ? "text-bad" : "text-muted"}`}>
-                {mode === "urls" ? "" : "up to "}{estimate} screenshot{estimate === 1 ? "" : "s"}
-                {mode !== "sitemap" && estimate > MAX_SHOTS ? `, limit is ${MAX_SHOTS}` : ""}
+            {estimate > 0 ? (
+              <span className={`text-[0.95rem] ${mode !== "sitemap" && estimate > MAX_SHOTS ? "font-semibold text-bad" : "text-muted"}`}>
+                {mode === "urls" ? "" : "Up to "}<b className="font-bold text-ink tabular-nums">{estimate}</b> screenshot{estimate === 1 ? "" : "s"}
+                {mode !== "sitemap" && estimate > MAX_SHOTS ? `, the limit is ${MAX_SHOTS}` : ""}
               </span>
+            ) : (
+              <span className="text-[0.95rem] text-muted">Add a website to start.</span>
             )}
           </div>
           {/* Cloudflare's human check appears here only if it needs a click */}
-          <div ref={(el) => { humanRef.current = el; humanBox = el; }} className="mt-3 empty:hidden" />
-          {error && <p role="alert" className="mt-4 rounded-lg bg-bad-soft px-3.5 py-2.5 text-[0.92rem] text-bad">{error}</p>}
+          <div ref={(el) => { humanRef.current = el; humanBox = el; }} className="px-5 pb-4 empty:hidden sm:px-7" />
+          {error && <p role="alert" className="mx-5 mb-5 rounded-lg bg-bad-soft px-3.5 py-2.5 text-[0.93rem] text-bad sm:mx-7">{error}</p>}
         </form>
 
         <div ref={resultsRef} className="scroll-mt-20">

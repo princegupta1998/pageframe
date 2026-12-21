@@ -33,10 +33,10 @@ export default async function GuidePage({ params }: { params: Promise<{ slug: st
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }} />
       <PageShell title={g.title} intro={g.description} updated={g.updated} ad>
         {g.body}
-        <div className="not-prose mt-10 rounded-2xl border border-line bg-surface p-5">
-          <p className="font-semibold">Try it free</p>
-          <p className="mt-1 text-sm text-muted">Full-page screenshots of any website on desktop, tablet and phone, in one click.</p>
-          <Link href="/" className="mt-3 inline-block rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-on-accent no-underline hover:brightness-110">Open the screenshot tool</Link>
+        <div className="not-prose pf-crop pf-crop-on mt-12 rounded-[14px] border border-ink bg-surface p-6">
+          <p className="text-[1.2rem] font-bold">Try it on your own site</p>
+          <p className="mt-1 text-muted">Full-page screenshots of any website on desktop, tablet and phone, free.</p>
+          <Link href="/#tool" className="pf-btn mt-4 px-5 py-2.5 no-underline">Open the screenshot tool</Link>
         </div>
       </PageShell>
     </>

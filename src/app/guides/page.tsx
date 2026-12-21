@@ -12,11 +12,13 @@ export const metadata: Metadata = {
 export default function GuidesIndex() {
   return (
     <PageShell title="Guides" intro="Practical help with full-page screenshots and testing websites on every device.">
-      <ul className="not-prose space-y-4">
+      <ul className="not-prose -mt-8 border-b border-line">
         {GUIDES.map((g) => (
-          <li key={g.slug} className="rounded-2xl border border-line bg-surface p-5">
-            <h2 className="text-lg font-semibold"><Link href={`/guides/${g.slug}`} className="text-ink hover:text-accent">{g.title}</Link></h2>
-            <p className="mt-1 text-sm text-muted">{g.description}</p>
+          <li key={g.slug} className="border-t border-line first:border-t-0">
+            <Link href={`/guides/${g.slug}`} className="group block py-6">
+              <h2 className="text-[1.3rem] font-bold leading-snug tracking-[-0.015em] underline decoration-transparent decoration-2 underline-offset-4 transition-colors group-hover:decoration-accent">{g.title}</h2>
+              <p className="mt-1.5 leading-relaxed text-muted">{g.description}</p>
+            </Link>
           </li>
         ))}
       </ul>

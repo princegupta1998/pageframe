@@ -1,11 +1,11 @@
 import type { Metadata, Viewport } from "next";
-import { Instrument_Sans, IBM_Plex_Mono } from "next/font/google";
+import { Schibsted_Grotesk, IBM_Plex_Mono } from "next/font/google";
 import "./globals.css";
 import { SITE, ADSENSE } from "@/lib/site";
 import { SiteHeader, SiteFooter } from "@/components/site-chrome";
 import { AdSenseScript } from "@/components/ads";
 
-const instrument = Instrument_Sans({ subsets: ["latin"], variable: "--font-instrument", display: "swap" });
+const schibsted = Schibsted_Grotesk({ subsets: ["latin"], variable: "--font-schibsted", display: "swap" });
 const plexMono = IBM_Plex_Mono({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-plex-mono", display: "swap" });
 
 export const metadata: Metadata = {
@@ -28,15 +28,15 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ECEFF3" },
-    { media: "(prefers-color-scheme: dark)", color: "#0F131A" },
+    { media: "(prefers-color-scheme: light)", color: "#EEF1F5" },
+    { media: "(prefers-color-scheme: dark)", color: "#0D1320" },
   ],
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${instrument.variable} ${plexMono.variable}`}>
-      <body className="flex min-h-screen flex-col font-sans text-[15px] leading-normal">
+    <html lang="en" className={`${schibsted.variable} ${plexMono.variable}`}>
+      <body className="flex min-h-screen flex-col font-sans text-[15.5px] leading-normal">
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded focus:bg-surface focus:px-3 focus:py-2">Skip to content</a>
         <SiteHeader />
         <div id="main" className="flex-1">{children}</div>
