@@ -85,3 +85,17 @@ body {
     transition: none;
   }
 }
+
+/* Article typography for guides and legal pages */
+.prose-pf { line-height: 1.7; }
+.prose-pf > * + * { margin-top: 1em; }
+.prose-pf h2 { margin-top: 2em; font-size: 1.35rem; font-weight: 700; line-height: 1.3; }
+.prose-pf h3 { margin-top: 1.5em; font-size: 1.1rem; font-weight: 600; }
+.prose-pf ul, .prose-pf ol { padding-left: 1.3em; }
+.prose-pf ul { list-style: disc; }
+.prose-pf ol { list-style: decimal; }
+.prose-pf li + li { margin-top: 0.35em; }
+.prose-pf a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.prose-pf code { font-family: var(--font-plex-mono), ui-monospace, monospace; font-size: 0.88em; background: var(--sunken); border: 1px solid var(--line); border-radius: 4px; padding: 0.05em 0.3em; }
+.prose-pf kbd { font-family: var(--font-plex-mono), ui-monospace, monospace; font-size: 0.82em; background: var(--surface); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0.05em 0.35em; }
+.prose-pf .not-prose a { text-decoration: none; }

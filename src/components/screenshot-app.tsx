@@ -1,17 +1,24 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { DEVICES, DEFAULT_DEVICES, getDevice } from "@/lib/devices";
 import { DEFAULT_OPTIONS, type CaptureOptions } from "@/lib/options";
 import { normalizeUrl, hostOf, slugFromUrl, pageKey } from "@/lib/url";
-import Results, { type Run, type Shot } from "./results";
+import type { Run, Shot } from "./results";
+
+// Results (and the ZIP code inside it) load only once a capture starts: a lighter first page
+const Results = dynamic(() => import("./results"), { ssr: false });
 
 const MAX_SITES = Number(process.env.NEXT_PUBLIC_MAX_SITES) || 20;
 const MAX_SHOTS = Number(process.env.NEXT_PUBLIC_MAX_SHOTS) || 150;
-const PARALLEL = 3; // screenshots requested at the same time
-const WP_PAGE_COUNT = 8;
+// Screenshots requested at the same time. Each request runs on its own server on Vercel,
+// so more in parallel means a run finishes sooner without making each screenshot slower.
+const PARALLEL = Number(process.env.NEXT_PUBLIC_PARALLEL) || 6;
+const MAX_SITEMAP_PAGES = Number(process.env.NEXT_PUBLIC_MAX_SITEMAP_PAGES) || 50;
+const KEY_PAGE_COUNT = 9; // at most: home + about, services, pricing, contact, blog, post, privacy, terms
 
-type Mode = "urls" | "wordpress";
+type Mode = "urls" | "key" | "sitemap";
 
 let nextId = 0;
 const uid = () => `s${++nextId}`;
@@ -28,22 +35,79 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 
 interface Login { username: string; password: string }
 
+// ---- Bot protection (Cloudflare Turnstile), only when a site key is configured.
+// The check loads on the first "Take screenshots" click, not with the page, and most
+// visitors never see a challenge. Passing gives a 30-minute pass sent with each request.
+const SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
+let humanPass = "";
+let passExpires = 0;
+const apiHeaders = () => ({ "Content-Type": "application/json", ...(humanPass ? { "x-pf-pass": humanPass } : {}) });
+
+type TurnstileApi = {
+  render: (el: HTMLElement, o: Record<string, unknown>) => string;
+  remove: (id: string) => void;
+};
+let turnstileScript: Promise<void> | null = null;
+function loadTurnstile() {
+  turnstileScript ??= new Promise<void>((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => { turnstileScript = null; reject(new Error("The human check couldn't load. Check your connection.")); };
+    document.head.appendChild(s);
+  });
+  return turnstileScript;
+}
+
+/** Makes sure this browser has a valid pass, running the check if needed. */
+async function ensureHuman(box: HTMLElement | null): Promise<void> {
+  if (!SITE_KEY || (humanPass && Date.now() < passExpires - 60_000)) return;
+  if (!box) throw new Error("The human check couldn't start.");
+  await loadTurnstile();
+  const ts = (window as unknown as { turnstile: TurnstileApi }).turnstile;
+  const token = await new Promise<string>((resolve, reject) => {
+    box.innerHTML = "";
+    const id = ts.render(box, {
+      sitekey: SITE_KEY,
+      appearance: "interaction-only", // only shows something if Cloudflare needs a click
+      callback: (t: string) => { resolve(t); setTimeout(() => ts.remove(id), 0); },
+      "error-callback": () => reject(new Error("The human check didn't pass. Please try again.")),
+      "timeout-callback": () => reject(new Error("The human check timed out. Please try again.")),
+    });
+  });
+  const res = await fetch("/api/human", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.pass) throw new Error(data.error || "The human check didn't pass. Please try again.");
+  humanPass = data.pass;
+  passExpires = data.expires;
+}
+let humanBox: HTMLElement | null = null;
+
 async function requestShot(s: Shot, options: CaptureOptions, login: Login | null): Promise<Partial<Shot>> {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetch("/api/shot", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: apiHeaders(),
         body: JSON.stringify({ url: s.url, device: s.device, options, login }),
       });
       if (res.ok) {
-        const blob = await res.blob();
+        // One JPEG, or (for pages taller than a JPEG can hold) several parts back to back
+        const all = await res.blob();
+        const sizes = (res.headers.get("x-part-sizes") || String(all.size)).split(",").map(Number);
+        const heights = (res.headers.get("x-part-heights") || res.headers.get("x-height") || "0").split(",").map(Number);
+        const partBlobs: Blob[] = [];
+        for (let i = 0, at = 0; i < sizes.length; at += sizes[i], i++) partBlobs.push(all.slice(at, at + sizes[i], "image/jpeg"));
+        const blob = partBlobs[0];
+        const extraParts = partBlobs.slice(1).map((b, i) => ({ blob: b, src: URL.createObjectURL(b), height: heights[i + 1] || 0 }));
         return {
           status: "done", blob, src: URL.createObjectURL(blob),
+          extraParts: extraParts.length ? extraParts : undefined,
+          firstPartHeight: heights[0] || undefined,
           width: Number(res.headers.get("x-width")) || undefined,
           height: Number(res.headers.get("x-height")) || undefined,
           truncated: res.headers.get("x-truncated") === "1",
-          reduced: res.headers.get("x-reduced") === "1",
           httpStatus: Number(res.headers.get("x-status")) || undefined,
           broken: (() => {
             try { return JSON.parse(decodeURIComponent(res.headers.get("x-broken-images") || "%5B%5D")) as string[]; }
@@ -52,6 +116,11 @@ async function requestShot(s: Shot, options: CaptureOptions, login: Login | null
         };
       }
       const data = await res.json().catch(() => null);
+      // Pass expired: get a new one and try again
+      if (res.status === 403 && data?.code === "verify" && attempt === 0) {
+        humanPass = ""; passExpires = 0;
+        try { await ensureHuman(humanBox); continue; } catch (e) { return { status: "failed", error: (e as Error).message }; }
+      }
       const message = data?.error
         || (res.status === 504 ? "The page took too long to load." : `Server error (${res.status}).`);
       // Retry once on server errors; a 4xx answer won't change on retry
@@ -73,14 +142,7 @@ function Glyph({ width, height, mobile, dashed }: { width: number; height: numbe
   );
 }
 
-const LOGO = (
-  <svg viewBox="0 0 32 32" aria-hidden="true" className="size-7">
-    <rect x="2" y="6" width="20" height="14" rx="2" fill="none" stroke="var(--accent)" strokeWidth="2.5" />
-    <rect x="20" y="12" width="10" height="17" rx="2" fill="var(--accent)" />
-  </svg>
-);
-
-export default function ScreenshotApp({ appName }: { appName: string }) {
+export default function ScreenshotApp() {
   const [urlsText, setUrlsText] = useState("");
   const [mode, setMode] = useState<Mode>("urls");
   const [devices, setDevices] = useState<string[]>(DEFAULT_DEVICES);
@@ -90,6 +152,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
   const [options, setOptions] = useState<CaptureOptions>(DEFAULT_OPTIONS);
   const [error, setError] = useState("");
   const [run, setRun] = useState<Run | null>(null);
+  const humanRef = useRef<HTMLDivElement>(null);
   // Staging login. The password lives only in this tab's memory: never saved, never stored on the server
   const [loginOn, setLoginOn] = useState(false);
   const [loginUser, setLoginUser] = useState("");
@@ -108,7 +171,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
     try {
       const p = JSON.parse(localStorage.getItem("pf-prefs") || "{}");
       if (p.urlsText) setUrlsText(p.urlsText);
-      if (p.mode) setMode(p.mode);
+      if (p.mode) setMode(p.mode === "wordpress" ? "key" : p.mode);
       if (Array.isArray(p.devices)) setDevices(p.devices.filter((d: string) => getDevice(d)));
       if (typeof p.customOn === "boolean") setCustomOn(p.customOn);
       if (p.customWidth) setCustomWidth(String(p.customWidth));
@@ -118,6 +181,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
     } catch {}
     loaded.current = true;
   }, []);
+
   useEffect(() => {
     if (!loaded.current) return;
     try { localStorage.setItem("pf-prefs", JSON.stringify({ urlsText: urlsText.replace(/\/\/[^/\s@]+:[^/\s]*@/g, "//"), mode, devices, customOn, customWidth, options, loginOn, loginUser })); } catch {}
@@ -146,10 +210,10 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
         parsed.username = ""; parsed.password = "";
         u = parsed.toString();
       }
-      const key = mode === "wordpress" ? hostOf(u) : pageKey(u);
+      const key = mode !== "urls" ? hostOf(u) : pageKey(u);
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push(mode === "wordpress" ? new URL(u).origin + "/" : u);
+      out.push(mode !== "urls" ? new URL(u).origin + "/" : u);
     }
     return { urls: out, inlineLogins: logins };
   }, [urlsText, mode]);
@@ -165,7 +229,9 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
     if (customOn && customValid) list.push(`custom:${customWidth}`);
     return list;
   }, [devices, customOn, customWidth, customValid]);
-  const estimate = urls.length * (mode === "wordpress" ? WP_PAGE_COUNT : 1) * chosen.length;
+  // Sitemap mode: as many pages per site as the per-run limit allows
+  const sitemapLimit = Math.min(MAX_SITEMAP_PAGES, Math.floor(MAX_SHOTS / Math.max(1, urls.length * chosen.length)));
+  const estimate = urls.length * chosen.length * (mode === "urls" ? 1 : mode === "key" ? KEY_PAGE_COUNT : sitemapLimit);
 
   const setOpt = <K extends keyof CaptureOptions>(key: K, value: CaptureOptions[K]) =>
     setOptions((o) => ({ ...o, [key]: value }));
@@ -182,16 +248,20 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
     if (urls.length > MAX_SITES) return setError(`Add up to ${MAX_SITES} websites at a time.`);
     if (customOn && !customValid) return setError("Custom width must be a number from 320 to 3840.");
     if (!chosen.length) return setError("Pick at least one device.");
-    if (estimate > MAX_SHOTS) return setError(`That's ${estimate} screenshots. The limit is ${MAX_SHOTS} per run, so pick fewer websites or devices.`);
+    if (mode === "sitemap" && sitemapLimit < 1) return setError(`Too many websites and devices for one run. Pick fewer (the limit is ${MAX_SHOTS} screenshots).`);
+    if (mode !== "sitemap" && estimate > MAX_SHOTS) return setError(`That could be up to ${estimate} screenshots. The limit is ${MAX_SHOTS} per run, so pick fewer websites or devices.`);
     if (loginOn && !loginUser && !loginPass) return setError("Enter the site's username and password, or turn off \"Password-protected site\".");
 
-    run?.shots.forEach((s) => s.src && URL.revokeObjectURL(s.src));
+    try { await ensureHuman(humanRef.current); }
+    catch (e) { return setError((e as Error).message); }
+
+    run?.shots.forEach((s) => { if (s.src) URL.revokeObjectURL(s.src); s.extraParts?.forEach((p) => URL.revokeObjectURL(p.src)); });
     stopRef.current = false;
     const opts = { ...options };
     runOpts.current = opts;
     const startedAt = Date.now();
     const notes: Record<string, string> = {};
-    setRun({ startedAt, mode, devices: chosen, phase: mode === "wordpress" ? "discovering" : "capturing", shots: [], notes });
+    setRun({ startedAt, mode, devices: chosen, phase: mode !== "urls" ? "discovering" : "capturing", shots: [], notes });
     setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
 
     // 1) Work out which pages to capture
@@ -207,15 +277,19 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
       }
     };
 
-    if (mode === "wordpress") {
+    if (mode !== "urls") {
+      type Found = { site: string; kind: string; total?: number; hasSitemap?: boolean; pages: { label: string; ord: number; url: string | null }[] };
       const found = await mapLimit(urls, 3, async (u) => {
         try {
-          const res = await fetch("/api/discover", {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: u, login: loginForRef.current(u) }),
+          const ask = () => fetch("/api/discover", {
+            method: "POST", headers: apiHeaders(),
+            body: JSON.stringify({ url: u, login: loginForRef.current(u), mode: mode === "sitemap" ? "sitemap" : "key", limit: sitemapLimit }),
           });
+          let res = await ask();
+          if (res.status === 403) { humanPass = ""; passExpires = 0; await ensureHuman(humanBox); res = await ask(); }
           const data = await res.json();
           if (!res.ok) throw new Error(data?.error || "Could not read this site.");
-          return data as { site: string; wordpress: boolean; pages: { label: string; ord: number; url: string | null }[] };
+          return data as Found;
         } catch (e) {
           // Keep the home address so the failed tile can be retried (e.g. after entering a login)
           return { site: hostOf(u), pages: [{ label: "home", ord: 0, url: u }], error: (e as Error).message };
@@ -223,7 +297,12 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
       });
       for (const f of found) {
         const err = "error" in f ? (f.error as string) : undefined;
-        if (!err && "wordpress" in f && !f.wordpress) notes[f.site] = "This doesn't look like a WordPress site, so only the home page was captured.";
+        if (!err && "kind" in f && f.kind === "sitemap") {
+          const n = f.pages.length;
+          if (!f.hasSitemap) notes[f.site] = "No sitemap was found on this site, so only the home page was captured. Try \"Key pages\" instead.";
+          else if ((f.total ?? n) > n) notes[f.site] = `Found ${f.total} pages in the sitemap. Capturing the first ${n} (main pages first). Pick fewer devices or websites to capture more.`;
+          else notes[f.site] = `Found ${n} page${n === 1 ? "" : "s"} in the sitemap.`;
+        }
         for (const p of f.pages) addPage(f.site, p.label, p.ord, p.url, err);
       }
     } else {
@@ -285,6 +364,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
           patchShot(prior.id, { ...prior, retakeError: result.error });
         } else {
           if (prior.src) URL.revokeObjectURL(prior.src);
+          prior.extraParts?.forEach((p) => URL.revokeObjectURL(p.src));
           patchShot(prior.id, { ...result, error: result.error, retakeError: undefined });
         }
       }
@@ -294,25 +374,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
   }
 
   return (
-    <div className="min-h-screen">
-      <header className="border-b border-line bg-surface">
-        <div className="mx-auto flex max-w-6xl items-center gap-3 px-5 py-3.5">
-          {LOGO}
-          <span className="text-[17px] font-bold">{appName}</span>
-          <span className="ml-auto text-sm text-muted">Free. No sign-up. Nothing stored.</span>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-6xl px-5 pb-20 pt-10">
-        <div className="mb-8 max-w-3xl">
-          <h1 className="text-balance text-[2rem] font-bold leading-tight tracking-tight sm:text-[2.4rem]">
-            Screenshot any website on every device.
-          </h1>
-          <p className="mt-2 max-w-2xl text-[1.05rem] text-muted">
-            Full-page captures for desktop, tablet and phone, with lazy images, animations and cookie banners handled. Download everything as one ZIP.
-          </p>
-        </div>
-
+    <div>
         <form
           className="rounded-2xl border border-line bg-surface p-5 sm:p-7"
           onSubmit={(e) => { e.preventDefault(); if (!running) start(); }}
@@ -326,17 +388,19 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
               onChange={(e) => setUrlsText(e.target.value)}
               rows={5}
               spellCheck={false}
-              placeholder={"gigwise.com\ncapeguide.com/about-us/"}
+              placeholder={"example.com\nexample.com/pricing"}
+              aria-label="Website addresses, one per line"
               className="w-full resize-y rounded-lg border border-line bg-sunken px-3 py-2.5 font-mono text-sm outline-none focus:border-accent focus:ring-[3px] focus:ring-accent-soft"
             />
           </label>
 
           <fieldset className="mb-7">
             <legend className="mb-2.5 font-semibold">What to capture</legend>
-            <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="grid gap-2.5 sm:grid-cols-3">
               {([
                 ["urls", "Exact pages", "Only the addresses you listed."],
-                ["wordpress", "WordPress key pages", "Home, about, contact, blog page, a category, the latest post, its author and the privacy policy."],
+                ["key", "Key pages", "Finds home, about, services, pricing, contact, blog, a post, privacy and terms. Any website; WordPress also gets category and author pages."],
+                ["sitemap", "All pages", `Every page in the site's sitemap, up to ${MAX_SITEMAP_PAGES} per site.`],
               ] as const).map(([value, title, text]) => (
                 <label key={value} className="cursor-pointer">
                   <input type="radio" name="mode" value={value} checked={mode === value}
@@ -410,7 +474,7 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
             <summary className="cursor-pointer py-1 font-semibold">More options</summary>
             <div className="mt-4 grid gap-x-6 gap-y-3 sm:grid-cols-2">
               {([
-                ["fullPage", "Capture the whole page, top to bottom"],
+                ["fullPage", "Capture the whole page, top to bottom (turn off for a quick first-screen check)"],
                 ["noCache", "Skip all caches (get the live, fresh version)"],
                 ["blockAds", "Block ads and trackers"],
                 ["hideCookies", "Hide cookie banners and popups"],
@@ -452,22 +516,20 @@ export default function ScreenshotApp({ appName }: { appName: string }) {
               {running ? "Capturing…" : "Take screenshots"}
             </button>
             {estimate > 0 && (
-              <span className={`text-sm ${estimate > MAX_SHOTS ? "text-bad" : "text-muted"}`}>
-                {estimate} screenshot{estimate === 1 ? "" : "s"}{estimate > MAX_SHOTS ? `, limit is ${MAX_SHOTS}` : ""}
+              <span className={`text-sm ${mode !== "sitemap" && estimate > MAX_SHOTS ? "text-bad" : "text-muted"}`}>
+                {mode === "urls" ? "" : "up to "}{estimate} screenshot{estimate === 1 ? "" : "s"}
+                {mode !== "sitemap" && estimate > MAX_SHOTS ? `, limit is ${MAX_SHOTS}` : ""}
               </span>
             )}
           </div>
+          {/* Cloudflare's human check appears here only if it needs a click */}
+          <div ref={(el) => { humanRef.current = el; humanBox = el; }} className="mt-3 empty:hidden" />
           {error && <p role="alert" className="mt-4 rounded-lg bg-bad-soft px-3.5 py-2.5 text-[0.92rem] text-bad">{error}</p>}
         </form>
 
-        <div ref={resultsRef} className="scroll-mt-6">
+        <div ref={resultsRef} className="scroll-mt-20">
           {run && <Results key={run.startedAt} run={run} onStop={() => { stopRef.current = true; }} onRetry={retry} />}
         </div>
-      </main>
-
-      <footer className="border-t border-line py-6 text-center text-sm text-muted">
-        Screenshots are made on demand and sent straight to your browser. Nothing is saved on the server.
-      </footer>
     </div>
   );
 }

@@ -35,7 +35,12 @@ function isPrivate(ip: string) {
 type HostCheck = "ok" | "private" | "unresolved";
 const cache = new Map<string, { result: HostCheck; exp: number }>();
 
+// Local testing only: lets the tool open pages on this computer. Ignored on Vercel,
+// so a deployed site can never be pointed at private addresses.
+const ALLOW_PRIVATE = process.env.ALLOW_PRIVATE_URLS === "true" && !process.env.VERCEL;
+
 export async function checkHost(rawHost: string): Promise<HostCheck> {
+  if (ALLOW_PRIVATE) return "ok";
   const host = rawHost.replace(/^\[|\]$/g, "").toLowerCase();
   if (!host) return "unresolved";
   if (net.isIP(host)) return isPrivate(host) ? "private" : "ok";

@@ -1,24 +1,48 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Instrument_Sans, IBM_Plex_Mono } from "next/font/google";
 import "./globals.css";
+import { SITE, ADSENSE } from "@/lib/site";
+import { SiteHeader, SiteFooter } from "@/components/site-chrome";
+import { AdSenseScript } from "@/components/ads";
 
-const instrument = Instrument_Sans({ subsets: ["latin"], variable: "--font-instrument" });
-const plexMono = IBM_Plex_Mono({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-plex-mono" });
-
-const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "PageFrame";
+const instrument = Instrument_Sans({ subsets: ["latin"], variable: "--font-instrument", display: "swap" });
+const plexMono = IBM_Plex_Mono({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-plex-mono", display: "swap" });
 
 export const metadata: Metadata = {
-  title: `${APP_NAME}: full-page website screenshots on every device`,
-  description: "Free full-page screenshots of any website on desktop, tablet and phone. No sign-up. Download everything as a ZIP.",
-  icons: {
-    icon: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='20' height='14' rx='2' fill='none' stroke='%232546D6' stroke-width='2.5'/%3E%3Crect x='20' y='12' width='10' height='17' rx='2' fill='%232546D6'/%3E%3C/svg%3E",
-  },
+  metadataBase: new URL(SITE.url),
+  title: { default: `${SITE.title} | ${SITE.name}`, template: `%s | ${SITE.name}` },
+  description: SITE.description,
+  applicationName: SITE.name,
+  keywords: [
+    "full page screenshot", "website screenshot", "screenshot website online", "full page screenshot online",
+    "mobile website screenshot", "responsive screenshots", "bulk website screenshots", "screenshot all pages of a website",
+  ],
+  alternates: { canonical: "/" },
+  openGraph: { type: "website", siteName: SITE.name, title: SITE.title, description: SITE.description, url: "/" },
+  twitter: { card: "summary_large_image", title: SITE.title, description: SITE.description },
+  robots: { index: true, follow: true },
+  verification: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION ? { google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION } : undefined,
+  // Lets AdSense confirm you own the site
+  other: ADSENSE.client ? { "google-adsense-account": ADSENSE.client } : undefined,
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ECEFF3" },
+    { media: "(prefers-color-scheme: dark)", color: "#0F131A" },
+  ],
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en" className={`${instrument.variable} ${plexMono.variable}`}>
-      <body className="min-h-screen font-sans text-[15px] leading-normal">{children}</body>
+      <body className="flex min-h-screen flex-col font-sans text-[15px] leading-normal">
+        <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded focus:bg-surface focus:px-3 focus:py-2">Skip to content</a>
+        <SiteHeader />
+        <div id="main" className="flex-1">{children}</div>
+        <SiteFooter />
+        <AdSenseScript />
+      </body>
     </html>
   );
 }
